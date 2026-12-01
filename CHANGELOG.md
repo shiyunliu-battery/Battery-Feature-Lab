@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `analyze` and `bfl analyze` take `rest_current_threshold_a` (`--rest-current-threshold-a`), the
+  largest current magnitude treated as rest; the default is unchanged (1e-4 A). Without a source
+  step-type column, phase segments are cut where the current crosses this threshold, so a file whose
+  rest current reads a few milliamps (a large cell on a high-range channel) was split into one segment
+  per noise crossing; the value was already recorded in each record's parameters but could not be set
+  from the public API.
+
 ## 0.10.0 — 2026-11-26
 
 - **Breaking:** require `battery-data-steward>=0.7.0,<0.8` and import its renamed package

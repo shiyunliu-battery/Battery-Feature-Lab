@@ -31,6 +31,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--temperature-column",
         help="Exact preprocessed column used as analysis temperature; normalized data is unchanged.",
     )
+    command.add_argument(
+        "--rest-current-threshold-a",
+        type=float,
+        default=1e-4,
+        help="Largest current magnitude (A) treated as rest; cuts phase segments when the file has no step type.",
+    )
     command.add_argument("--formation-cycles-to-exclude", type=int, default=1)
     command.add_argument("--reference-window-size", type=int, default=4)
     command.add_argument(
@@ -93,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
         voltage_column=args.voltage_column,
         temperature_column=args.temperature_column,
+        rest_current_threshold_a=args.rest_current_threshold_a,
     )
     for path in result.files:
         print(path)
