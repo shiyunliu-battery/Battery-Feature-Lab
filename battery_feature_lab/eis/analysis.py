@@ -46,7 +46,13 @@ def value_class(value: float) -> str:
 
 
 def interpolate_impedance(f, z, query):
-    """Interpolate real and imaginary parts in log-frequency; never extrapolate."""
+    """Interpolate real and imaginary parts in log-frequency; never extrapolate. A query at a measured frequency
+    (equal to it within a relative 1e-12) gives that point's value, also in a spectrum of one point."""
+    f = np.asarray(f, dtype=float)
+    if len(f) and len(np.unique(f)) == len(f):
+        exact = np.flatnonzero(np.abs(f - query) <= 1e-12 * abs(query))
+        if exact.size == 1:
+            return complex(z[exact[0]])
     if len(f) < 2 or query < np.min(f) or query > np.max(f) or len(np.unique(f)) != len(f):
         return None
     order = np.argsort(f)

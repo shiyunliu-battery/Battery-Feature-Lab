@@ -73,7 +73,8 @@ current-voltage covariance). The lines that are not excited carry noise and nonl
 voltage relative to the excited lines is reported for odd and even lines separately (an odd random-phase multisine
 leaves odd lines out to detect odd-order distortion). The time column is checked for constant sampling, and the
 period for a whole number of samples; nothing is interpolated or resampled. A record that fails a check gives no
-spectrum and its reason is in the report. `time_domain_spectra.csv` holds one row per excited line
+spectrum and its reason is in the report. When no record gives a spectrum, the report is still written (with
+`"spectra": null`) and `NoSpectrumComputed`, a `ValueError` that carries the report and its path, is raised. `time_domain_spectra.csv` holds one row per excited line
 (`Spectrum_ID`, `Frequency_Hz`, `Zre_exp_Ohm`, `Zim_exp_Ohm`, `sigma_Z_Ohm`, the current and voltage amplitudes,
 `harmonic`); `time_domain_report.json` (`bfl.eis-time-domain/0.1`) holds each record's settings and diagnostics
 and the digests of the input and of the table. Columns are named exactly (`time_column`, `current_column`,
@@ -137,7 +138,9 @@ cells for metadata and comparisons, or callers must use `spectrum_uid`.
 - Operation records the declared/reported conditions and their sources.
 - Response retains the measured spectrum, source-row references, numerical QC,
   frequency coverage and probe values. Probe interpolation is linear in real
-  and imaginary impedance against log10 frequency, with no extrapolation.
+  and imaginary impedance against log10 frequency, with no extrapolation. A
+  probe at a measured frequency takes that point's value, so a spectrum of one
+  point (a single sine) has a value at its own frequency and no other.
 - Lin-KK records provider version, settings, normalized residuals and the
   configured residual-limit outcome. This is a consistency test, not proof of
   linearity, stationarity or a particular circuit interpretation. By default

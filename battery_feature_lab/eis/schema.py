@@ -219,6 +219,12 @@ EIS_VALIDATION_SCHEMA = {
         "run_id": {"type": "string"},
         "status": {"enum": ["ok", "warning"]},
         "artifacts": {"type": "object"},
+        "source": {
+            "type": "object",
+            "required": ["filename", "sha256"],
+            "properties": {"filename": {"type": "string"}, "sha256": {"type": "string"}},
+            "additionalProperties": False,
+        },
         "schema_validation": {"type": "object"},
         "row_accounting": {"type": "object"},
         "provider_calls": {"type": "array"},

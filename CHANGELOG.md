@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.11.1 — 2026-12-02
+
+- Fix: a probe frequency equal to a measured frequency (within a relative 1e-12) takes that point's
+  impedance. Interpolation needed a measured point on each side of the probe, so a spectrum of one point
+  (a single-sine record from `analyze_eis_time_domain`) had no probe value even at its own frequency. A
+  probe at any other frequency of such a spectrum still has no value, with the same reason as before.
+- `analyze_eis_time_domain` writes `time_domain_report.json` when no record of the input gives a
+  spectrum: each record's reason, the input digest and `"spectra": null`. It then raises
+  `NoSpectrumComputed`, a `ValueError` as before, which carries the report and its path. Before, it
+  raised without writing anything, so a caller that processes several files could not keep the reasons
+  as evidence or tell this case from other errors without matching the message.
+- `analysis_validation.json` of an EIS run names the table it read (`source`: file name and sha256, as
+  `analysis_metadata.json` records it). A reader that keeps only the validation, the results and the
+  conversion report can bind the results to their input without the larger metadata file.
+
 ## 0.11.0 — 2026-12-02
 
 - `eis_conversion_report.json` records, for each spectrum, the values of the grouping columns that name
