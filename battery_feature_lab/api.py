@@ -157,7 +157,11 @@ def analyze_eis_time_domain(
     from battery_data_steward.io import read_table_with_metadata
 
     from battery_feature_lab.analysis.writer import artifact_reference, sha256_file, write_json
-    from battery_feature_lab.eis.timedomain import TimeDomainConfig, spectra_from_records
+    from battery_feature_lab.eis.timedomain import (
+        NoSpectrumComputed,
+        TimeDomainConfig,
+        spectra_from_records,
+    )
 
     output = Path(output_dir)
     if output.exists() and any(output.iterdir()):
@@ -174,7 +178,15 @@ def analyze_eis_time_domain(
     )
     source = Path(input_path)
     read = read_table_with_metadata(source, options={"sheet": sheet})
-    table, report = spectra_from_records(read.data, config)
+    try:
+        table, report = spectra_from_records(read.data, config)
+    except NoSpectrumComputed as exc:   # no record gave a spectrum: write the report that says why, then raise
+        exc.report["input"] = {"file": artifact_reference(source), "sha256": sha256_file(source)}
+        exc.report["spectra"] = None
+        output.mkdir(parents=True, exist_ok=True)
+        exc.report_path = output / "time_domain_report.json"
+        write_json(exc.report_path, exc.report)
+        raise
     with tempfile.TemporaryDirectory() as staging:
         spectra = Path(staging) / "time_domain_spectra.csv"
         table.write_csv(spectra)

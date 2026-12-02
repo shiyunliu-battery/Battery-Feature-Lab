@@ -15,7 +15,9 @@ import polars as pl
 import pytest
 
 import bfl
+from battery_feature_lab.eis.analysis import interpolate_impedance
 from battery_feature_lab.eis.timedomain import (
+    NoSpectrumComputed,
     TimeDomainConfig,
     excited_from_reference,
     spectra_from_records,
@@ -112,3 +114,46 @@ def test_the_entry_point_writes_the_spectra_their_report_and_the_eis_analysis(tm
     results = json.loads(result.eis.analysis_results_path.read_text(encoding="utf-8"))
     kk = [r for r in results["dimensions"]["response"] if r["record_type"] == "response.eis_kk"]
     assert len(kk) == 2 and all(r["metrics"]["maximum_normalized_residual"]["value"] < 0.01 for r in kk)
+
+
+def test_a_probe_at_a_measured_frequency_takes_that_point_also_in_a_spectrum_of_one_point():
+    z = np.array([0.03 - 0.001j, 0.02 - 0.002j, 0.01 - 0.003j])
+    assert interpolate_impedance(np.array([10.0]), z[:1], 10.0) == z[0]
+    assert interpolate_impedance(np.array([10.0]), z[:1], 1.0) is None          # one point brackets no other frequency
+    assert interpolate_impedance(np.array([1.0, 10.0, 100.0]), z, 10.0) == z[1]
+    assert interpolate_impedance(np.array([3 * 0.1]), z[:1], 0.3) == z[0]     # k * f0 in floating point
+    assert interpolate_impedance(np.array([10.0, 10.0]), z[:2], 10.0) is None  # a duplicated frequency stays ambiguous
+
+
+@pytest.mark.skipif(importlib.util.find_spec("impedance") is None, reason="Lin-KK needs battery-feature-lab[eis]")
+def test_a_single_sine_gives_its_probe_and_a_gap_at_any_other_frequency(tmp_path):
+    t = np.arange(int(4 * FS)) / FS
+    z = true_z(np.array([F0]))[0]
+    source = tmp_path / "sine.csv"
+    pl.DataFrame({"test_time_s": t, "current_a": 0.1 * np.cos(2 * np.pi * F0 * t),
+                  "voltage_v": 3.7 + 0.1 * abs(z) * np.cos(2 * np.pi * F0 * t + np.angle(z))}).write_csv(source)
+    result = bfl.analyze_eis_time_domain(source, tmp_path / "out", fundamental_hz=F0, run_fit=False,
+                                         probe_frequencies_hz=(F0, 10 * F0))
+    results = json.loads(result.eis.analysis_results_path.read_text(encoding="utf-8"))
+    (spectrum,) = [r for r in results["dimensions"]["response"] if r["record_type"] == "response.eis_spectrum"]
+    metrics = spectrum["metrics"]
+    assert metrics["z_real_at_1_hz"]["value"] == pytest.approx(z.real, rel=1e-9)
+    assert metrics["z_imag_at_1_hz"]["value"] == pytest.approx(z.imag, rel=1e-9)
+    assert metrics["z_real_at_10_hz"]["value"] is None
+    assert metrics["z_real_at_10_hz"]["reason"] == "frequency_not_bracketed_or_duplicate_grid"
+
+
+def test_an_input_with_no_computable_record_writes_its_report_and_raises(tmp_path):
+    source = tmp_path / "short.csv"
+    record(periods=1).head(200).write_csv(source)
+    with pytest.raises(NoSpectrumComputed, match="no spectrum could be computed") as raised:
+        bfl.analyze_eis_time_domain(source, tmp_path / "out", fundamental_hz=F0, run_fit=False)
+    assert isinstance(raised.value, ValueError)
+    assert raised.value.report_path == tmp_path / "out" / "time_domain_report.json"
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["time_domain_report.json"]
+    report = json.loads(raised.value.report_path.read_text(encoding="utf-8"))
+    assert report == raised.value.report
+    assert report["computed"] == 0 and report["not_computable"] == 1 and report["spectra"] is None
+    assert report["input"]["file"] == "short.csv" and len(report["input"]["sha256"]) == 64
+    (entry,) = report["records"]
+    assert entry["status"] == "not_computable" and "whole period" in entry["reason"]

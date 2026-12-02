@@ -34,6 +34,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -215,6 +216,16 @@ def _record(name: str, group: dict[str, Any], frame: pl.DataFrame, config: TimeD
     return table, entry
 
 
+class NoSpectrumComputed(ValueError):
+    """No record of the input gave a spectrum. ``report`` is the time-domain report with each record's reason;
+    ``analyze_eis_time_domain`` writes it before raising and sets ``report_path``."""
+
+    def __init__(self, message: str, report: dict):
+        super().__init__(message)
+        self.report = report
+        self.report_path: Path | None = None
+
+
 def spectra_from_records(frame: pl.DataFrame, config: TimeDomainConfig) -> tuple[pl.DataFrame, dict]:
     """The spectra of every record of ``frame`` as one table, and the report (``bfl.eis-time-domain/0.1``)."""
     missing = [c for c in (config.time_column, config.current_column, config.voltage_column, *config.group_columns)
@@ -236,9 +247,6 @@ def spectra_from_records(frame: pl.DataFrame, config: TimeDomainConfig) -> tuple
         records.append(entry)
         if table is not None:
             tables.append(table)
-    if not tables:
-        reasons = "; ".join(f"{r['spectrum_id']}: {r['reason']}" for r in records)
-        raise ValueError(f"no spectrum could be computed ({reasons})")
     report = {
         "schema_version": SCHEMA_VERSION,
         "method": "period-averaged DFT ratio at the excited harmonics (Hallemans et al., Eq. 9; Appendix B for sigma_Z)",
@@ -254,6 +262,9 @@ def spectra_from_records(frame: pl.DataFrame, config: TimeDomainConfig) -> tuple
         "computed": sum(1 for r in records if r["status"] == "computed"),
         "not_computable": sum(1 for r in records if r["status"] != "computed"),
     }
+    if not tables:
+        reasons = "; ".join(f"{r['spectrum_id']}: {r['reason']}" for r in records)
+        raise NoSpectrumComputed(f"no spectrum could be computed ({reasons})", report)
     return pl.concat(tables, how="vertical"), report
 
 
