@@ -47,6 +47,38 @@ The CLI accepts `--sheet`, repeated `--group-column`, `--phase-unit`,
 The Python interface additionally exposes exact column mappings, probe
 frequencies, provider configuration and comparison pairs.
 
+## Spectra from time-domain records
+
+When the files hold the current and voltage of a periodic excitation rather than a spectrum (multisine or
+single-sine records), `analyze_eis_time_domain` computes the spectra first and then runs `analyze_eis` on them:
+
+```python
+result = bfl.analyze_eis_time_domain(
+    "records.parquet",                 # time, current, voltage (and a column naming each burst)
+    output_dir="eis_out",
+    fundamental_hz=0.02,               # one period = 50 s
+    periods=3, skip_periods=1,         # the last three whole periods, after discarding the first
+    group_columns=("burst",),          # one spectrum per burst
+    detrend="linear",                  # for records taken while the cell drifts (operando, relaxation)
+    sampling_rate_hz=15625,            # when known; else read from the time column
+    excited_harmonics=None,            # declared indices k of k * fundamental_hz, or detected from the current
+    run_fit=False,                     # every other keyword goes to analyze_eis
+)
+```
+
+Each record is cut into whole periods; the impedance at each excited harmonic is the ratio of the
+period-averaged voltage and current spectra, `Z(k) = mean_p V_p(k) / mean_p I_p(k)`, and from two or more
+periods its standard deviation is estimated from the scatter of the periods (first order, with the
+current-voltage covariance). The lines that are not excited carry noise and nonlinear distortion: their median
+voltage relative to the excited lines is reported for odd and even lines separately (an odd random-phase multisine
+leaves odd lines out to detect odd-order distortion). The time column is checked for constant sampling, and the
+period for a whole number of samples; nothing is interpolated or resampled. A record that fails a check gives no
+spectrum and its reason is in the report. `time_domain_spectra.csv` holds one row per excited line
+(`Spectrum_ID`, `Frequency_Hz`, `Zre_exp_Ohm`, `Zim_exp_Ohm`, `sigma_Z_Ohm`, the current and voltage amplitudes,
+`harmonic`); `time_domain_report.json` (`bfl.eis-time-domain/0.1`) holds each record's settings and diagnostics
+and the digests of the input and of the table. Columns are named exactly (`time_column`, `current_column`,
+`voltage_column`) in seconds, amperes and volts (`current_scale` and `voltage_scale` convert other units).
+
 ## Input identity, units and provenance
 
 BDS reads the selected table and normalizes the canonical impedance columns.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -97,3 +98,83 @@ def analyze_eis(
         comparison_tolerances=dict(comparison_tolerances or {}),
     )
     return compile_eis(Path(input_path), config)
+
+
+@dataclass(frozen=True)
+class TimeDomainResult:
+    """What :func:`analyze_eis_time_domain` wrote: the computed spectra, their report and the EIS analysis of them."""
+
+    spectra_path: Path
+    report_path: Path
+    eis: AnalysisResult
+
+    @property
+    def files(self) -> tuple[Path, ...]:
+        return (self.spectra_path, self.report_path, *self.eis.files)
+
+
+def analyze_eis_time_domain(
+    input_path: str | Path,
+    output_dir: str | Path = "bfl_eis_outputs",
+    *,
+    fundamental_hz: float,
+    periods: int | None = None,
+    skip_periods: int = 0,
+    excited_harmonics: tuple[int, ...] | None = None,
+    detection_ratio: float = 1e-2,
+    detrend: str = "none",
+    sampling_rate_hz: float | None = None,
+    sampling_tolerance: float = 1e-3,
+    time_column: str = "test_time_s",
+    current_column: str = "current_a",
+    voltage_column: str = "voltage_v",
+    group_columns: tuple[str, ...] = (),
+    current_scale: float = 1.0,
+    voltage_scale: float = 1.0,
+    sheet: str | int | None = None,
+    **eis_options: Any,
+) -> TimeDomainResult:
+    """Compute impedance spectra from time-domain records of a periodic excitation, then analyze them as EIS.
+
+    Each record (all rows, or the rows of one value of ``group_columns``) is cut into whole periods of
+    ``1 / fundamental_hz``; the impedance at each excited harmonic is the ratio of the period-averaged voltage
+    and current spectra, with its standard deviation from two or more periods (see ``battery_feature_lab.eis.
+    timedomain``). The spectra are written as ``time_domain_spectra.csv`` (one row per excited line,
+    ``Spectrum_ID`` naming the record) with ``time_domain_report.json`` (each record's settings and diagnostics,
+    and the digests of the input and the table), and passed to :func:`analyze_eis` with ``eis_options`` (Lin-KK,
+    circuit fits, metadata, comparisons), which writes its six artifacts beside them.
+    """
+    import tempfile
+
+    from battery_data_steward.io import read_table_with_metadata
+
+    from battery_feature_lab.analysis.writer import artifact_reference, sha256_file, write_json
+    from battery_feature_lab.eis.timedomain import TimeDomainConfig, spectra_from_records
+
+    output = Path(output_dir)
+    if output.exists() and any(output.iterdir()):
+        raise ValueError(f"Output directory must be empty: {output}")
+    if "group_columns" in eis_options or "single_spectrum" in eis_options:
+        raise ValueError("the spectra are named by Spectrum_ID; group_columns names the time-domain records")
+    config = TimeDomainConfig(
+        fundamental_hz=fundamental_hz, periods=periods, skip_periods=skip_periods,
+        excited_harmonics=tuple(excited_harmonics) if excited_harmonics is not None else None,
+        detection_ratio=detection_ratio, detrend=detrend, sampling_rate_hz=sampling_rate_hz,
+        sampling_tolerance=sampling_tolerance, time_column=time_column, current_column=current_column,
+        voltage_column=voltage_column, group_columns=tuple(group_columns), current_scale=current_scale,
+        voltage_scale=voltage_scale,
+    )
+    source = Path(input_path)
+    read = read_table_with_metadata(source, options={"sheet": sheet})
+    table, report = spectra_from_records(read.data, config)
+    with tempfile.TemporaryDirectory() as staging:
+        spectra = Path(staging) / "time_domain_spectra.csv"
+        table.write_csv(spectra)
+        result = analyze_eis(spectra, output, **eis_options)
+        final = output / spectra.name
+        final.write_bytes(spectra.read_bytes())
+    report["input"] = {"file": artifact_reference(source), "sha256": sha256_file(source)}
+    report["spectra"] = {"file": final.name, "sha256": sha256_file(final), "rows": table.height}
+    report_path = output / "time_domain_report.json"
+    write_json(report_path, report)
+    return TimeDomainResult(spectra_path=final, report_path=report_path, eis=result)
