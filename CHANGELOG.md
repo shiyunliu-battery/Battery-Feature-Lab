@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — 2026-12-02
 
 - `eis_conversion_report.json` records, for each spectrum, the values of the grouping columns that name
   it in the source (`spectra[].source_group`, e.g. `{"cycle number": "1.00000"}`). Without a recorded
