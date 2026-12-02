@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix: read the BDF labels Battery Data Steward 0.7.1 and later write (`Step ID`, `Record Index / 1`,
+  `Temperature T1 / degC`). BFL mapped only the earlier labels (`Step Count / 1`, `Step Index / 1`,
+  `Surface Temperature T1 / degC`), so with BDS 0.7.2 the cycler step, the record index and sensor T1
+  did not reach the analysis: phase segments were cut from the current alone and a configured
+  `temperature_column="temperature_t1_deg_c"` failed as absent. Both label sets are read; when a
+  table carries both for one column, the current label is used.
 - `analyze` and `bfl analyze` take `rest_current_threshold_a` (`--rest-current-threshold-a`), the
   largest current magnitude treated as rest; the default is unchanged (1e-4 A). Without a source
   step-type column, phase segments are cut where the current crosses this threshold, so a file whose
