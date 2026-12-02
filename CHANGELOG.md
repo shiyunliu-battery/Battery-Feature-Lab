@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `eis_conversion_report.json` records, for each spectrum, the values of the grouping columns that name
+  it in the source (`spectra[].source_group`, e.g. `{"cycle number": "1.00000"}`). Without a recorded
+  `Spectrum_ID`, the spectrum's identifiers are digests of those values, so a reader could not tell which
+  source sweep a record describes.
 - Fix: read the BDF labels Battery Data Steward 0.7.1 and later write (`Step ID`, `Record Index / 1`,
   `Temperature T1 / degC`). BFL mapped only the earlier labels (`Step Count / 1`, `Step Index / 1`,
   `Surface Temperature T1 / degC`), so with BDS 0.7.2 the cycler step, the record index and sensor T1

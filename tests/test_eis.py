@@ -693,3 +693,19 @@ def test_blank_declared_conditions_do_not_support_comparison(tmp_path):
     metadata["defaults"]["instrument"] = ""
     with pytest.raises(ValueError, match="must not be blank"):
         observed(tmp_path, comparison_source(tmp_path), metadata=metadata)
+
+
+def test_each_spectrum_records_the_source_values_that_name_it(tmp_path):
+    frequency = np.logspace(4, -1, 16)
+    impedance = 0.01 + 0.02 / (1 + 2j * np.pi * frequency * 0.1)
+    rows = {"Frequency_Hz": [], "Real_Ohm": [], "Imag_Ohm": [], "sweep number": []}
+    for sweep in (1, 2):
+        rows["Frequency_Hz"] += frequency.tolist()
+        rows["Real_Ohm"] += (impedance.real * sweep).tolist()
+        rows["Imag_Ohm"] += impedance.imag.tolist()
+        rows["sweep number"] += [sweep] * len(frequency)
+    path = tmp_path / "two.csv"
+    pl.DataFrame(rows).write_csv(path)
+    bfl.analyze_eis(path, output_dir=tmp_path / "out", group_columns=("sweep number",), run_kk=False, run_fit=False)
+    report = json.loads((tmp_path / "out" / "eis_conversion_report.json").read_text(encoding="utf-8"))
+    assert [s["source_group"] for s in report["spectra"]] == [{"sweep number": 1}, {"sweep number": 2}]

@@ -161,6 +161,15 @@ def _conditions(group: pl.DataFrame, declared: dict[str, Any]) -> dict[str, Any]
     return result
 
 
+def _json_value(value: Any) -> Any:
+    """A source cell as JSON: text, a finite number or a boolean as it is; anything else as text."""
+    if isinstance(value, (bool, str)) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        return value if math.isfinite(value) else str(value)
+    return str(value)
+
+
 def read_spectra(source, config: EISConfig):
     bds_distribution()
     read = read_table_with_metadata(source, options={"sheet": config.sheet, "excel_sheets": "eis"})
@@ -307,6 +316,8 @@ def read_spectra(source, config: EISConfig):
         audits.append(
             {
                 "spectrum_uid": uid,
+                # the values of the grouping columns that name this spectrum in the source
+                "source_group": {c: _json_value(group[c][0]) for c in group_columns},
                 "input_rows": group.height,
                 "retained_rows": len(retained),
                 "excluded_rows": dropped,
