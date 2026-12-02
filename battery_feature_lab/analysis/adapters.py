@@ -26,6 +26,11 @@ _BDF_TO_CANONICAL = {
     "Voltage / V": "voltage_v",
     "Current / A": "current_a",
     "Cycle Count / 1": "cycle_index",
+    # BDS 0.7.1 and later write the cycler step as "Step ID", the source record as "Record Index / 1"
+    # and sensor T1 as "Temperature T1 / degC"; 0.7.0 and earlier wrote the three labels after them.
+    "Step ID": "step_index",
+    "Record Index / 1": "record_index",
+    "Temperature T1 / degC": "temperature_t1_deg_c",
     "Step Count / 1": "step_index",
     "Step Index / 1": "record_index",
     "Step Time / s": "step_time_s",
@@ -200,9 +205,9 @@ def convert_with_bdf(
     save(table, normalized_path, **save_kwargs)
 
     exported = pl.read_parquet(normalized_path)
-    labels = _BDF_TO_CANONICAL | _BDF_MACHINE_TO_CANONICAL
-    rename = {name: labels[name] for name in exported.columns if name in labels}
-    canonical = exported.rename(rename).with_row_index("_source_row")
+    canonical = exported.rename(
+        _bdf_renames(exported.columns, _BDF_TO_CANONICAL | _BDF_MACHINE_TO_CANONICAL)
+    ).with_row_index("_source_row")
     serializable_validation = json.loads(
         json.dumps(validation, ensure_ascii=False, allow_nan=False)
     )
@@ -278,11 +283,21 @@ def convert_with_bds(
     report.output_path = artifact_reference(normalized_path)
     report.write_json(report_path)
     exported = pl.read_parquet(normalized_path)
-    rename = {
-        name: _BDF_TO_CANONICAL[name] for name in exported.columns if name in _BDF_TO_CANONICAL
-    }
-    canonical = exported.rename(rename).with_row_index("_source_row")
+    canonical = exported.rename(_bdf_renames(exported.columns)).with_row_index("_source_row")
     return canonical, report
+
+
+def _bdf_renames(columns: list[str], labels: dict[str, str] | None = None) -> dict[str, str]:
+    """BDF labels to canonical columns, each canonical column produced once: when a table carries a
+    current and a legacy label for one column, the current label (listed first) is used."""
+
+    rename: dict[str, str] = {}
+    produced: set[str] = set(columns)
+    for label, column in (labels or _BDF_TO_CANONICAL).items():
+        if label in columns and column not in produced:
+            rename[label] = column
+            produced.add(column)
+    return rename
 
 
 def report_dict(report: Any) -> dict[str, Any]:

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `eis_conversion_report.json` records, for each spectrum, the values of the grouping columns that name
+  it in the source (`spectra[].source_group`, e.g. `{"cycle number": "1.00000"}`). Without a recorded
+  `Spectrum_ID`, the spectrum's identifiers are digests of those values, so a reader could not tell which
+  source sweep a record describes.
+- Fix: read the BDF labels Battery Data Steward 0.7.1 and later write (`Step ID`, `Record Index / 1`,
+  `Temperature T1 / degC`). BFL mapped only the earlier labels (`Step Count / 1`, `Step Index / 1`,
+  `Surface Temperature T1 / degC`), so with BDS 0.7.2 the cycler step, the record index and sensor T1
+  did not reach the analysis: phase segments were cut from the current alone and a configured
+  `temperature_column="temperature_t1_deg_c"` failed as absent. Both label sets are read; when a
+  table carries both for one column, the current label is used.
+- `analyze` and `bfl analyze` take `rest_current_threshold_a` (`--rest-current-threshold-a`), the
+  largest current magnitude treated as rest; the default is unchanged (1e-4 A). Without a source
+  step-type column, phase segments are cut where the current crosses this threshold, so a file whose
+  rest current reads a few milliamps (a large cell on a high-range channel) was split into one segment
+  per noise crossing; the value was already recorded in each record's parameters but could not be set
+  from the public API.
 - New `analyze_eis_time_domain` (and `battery_feature_lab.eis.timedomain`): impedance spectra computed from
   time-domain records of a periodic excitation (multisine or single sine). Each record (the whole table, or one
   value of `group_columns`) is cut into whole periods of `1 / fundamental_hz`; the impedance at each excited

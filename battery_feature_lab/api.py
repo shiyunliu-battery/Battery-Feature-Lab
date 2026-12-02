@@ -28,8 +28,15 @@ def analyze(
     voltage_column: str | None = None,
     temperature_column: str | None = None,
     analysis_policy: Mapping[str, float] | None = None,
+    rest_current_threshold_a: float = 1e-4,
 ) -> AnalysisResult:
-    """Analyze a supported cycler file and write the machine-readable BFL contract."""
+    """Analyze a supported cycler file and write the machine-readable BFL contract.
+
+    ``rest_current_threshold_a`` is the largest current magnitude treated as rest. Without a source
+    step-type column, phase segments are cut where the current crosses it, so a file whose rest current
+    reads a few milliamps (a large cell on a high-range channel) needs a larger value than the default,
+    or every crossing of the noise starts a new segment.
+    """
 
     config = AnalysisConfig(
         output_dir=Path(output_dir),
@@ -45,6 +52,7 @@ def analyze(
         voltage_column=voltage_column,
         temperature_column=temperature_column,
         analysis_policy=dict(analysis_policy or {}),
+        rest_current_threshold_a=rest_current_threshold_a,
     )
     return compile_analysis(Path(input_path), config)
 
