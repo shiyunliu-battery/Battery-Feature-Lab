@@ -18,6 +18,18 @@
   rest current reads a few milliamps (a large cell on a high-range channel) was split into one segment
   per noise crossing; the value was already recorded in each record's parameters but could not be set
   from the public API.
+- New `analyze_eis_time_domain` (and `battery_feature_lab.eis.timedomain`): impedance spectra computed from
+  time-domain records of a periodic excitation (multisine or single sine). Each record (the whole table, or one
+  value of `group_columns`) is cut into whole periods of `1 / fundamental_hz`; the impedance at each excited
+  harmonic is the ratio of the period-averaged voltage and current spectra, with its standard deviation from two or
+  more periods (first order, with the current-voltage covariance). The excited lines are declared or detected from
+  the current; the median voltage at the lines that are not excited (odd and even separately), relative to the
+  excited ones, and a voltage signal-to-noise ratio are reported. A straight line can be removed from current and
+  voltage over the window first (`detrend="linear"`), and its slope is reported. A record that is not uniformly
+  sampled, whose period is not a whole number of samples, or that holds no whole period after `skip_periods` gives
+  no spectrum and the reason. The spectra (`time_domain_spectra.csv`) and their report (`time_domain_report.json`,
+  `bfl.eis-time-domain/0.1`, with the digests of the input and the table) are written beside the six artifacts of
+  `analyze_eis`, which receives every other keyword argument.
 
 ## 0.10.0 — 2026-11-26
 
