@@ -142,6 +142,9 @@ def compile_eis(source: Path, config: EISConfig) -> AnalysisResult:
         if excluded or any(r["quality"]["status"] != "ok" for r in records)
         else "ok",
         "artifacts": {p.name: {"filename": p.name, "sha256": sha256_file(p)} for p in paths[:5]},
+        # the table this run read, as analysis_metadata.json records it: a reader of the validation alone can bind
+        # the results to their input without the (larger) metadata file
+        "source": {"filename": metadata["source"]["filename"], "sha256": metadata["source"]["sha256"]},
         "schema_validation": schemas,
         "row_accounting": {
             "input_rows": intake["input_rows"],

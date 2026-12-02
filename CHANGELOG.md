@@ -11,6 +11,9 @@
   `NoSpectrumComputed`, a `ValueError` as before, which carries the report and its path. Before, it
   raised without writing anything, so a caller that processes several files could not keep the reasons
   as evidence or tell this case from other errors without matching the message.
+- `analysis_validation.json` of an EIS run names the table it read (`source`: file name and sha256, as
+  `analysis_metadata.json` records it). A reader that keeps only the validation, the results and the
+  conversion report can bind the results to their input without the larger metadata file.
 
 ## 0.11.0 — 2026-12-02
 

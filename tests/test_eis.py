@@ -74,6 +74,8 @@ def test_eis_contract_paths_hashes_and_record_references(tmp_path):
     }
     for p in result.files[:5]:
         assert validation["artifacts"][p.name]["sha256"] == sha256_file(p)
+    path = source(tmp_path)
+    assert validation["source"] == {"filename": path.name, "sha256": sha256_file(path)}
     ids = {r["record_id"] for r in evidence["records"]}
     assert all(
         r["evidence"]["record_id"] in ids for rs in summary["dimensions"].values() for r in rs

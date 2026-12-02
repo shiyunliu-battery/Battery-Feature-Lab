@@ -111,6 +111,8 @@ def test_the_entry_point_writes_the_spectra_their_report_and_the_eis_analysis(tm
     assert {"time_domain_spectra.csv", "time_domain_report.json", "analysis_results.json", "eis_conversion_report.json"} <= names
     report = json.loads(result.report_path.read_text(encoding="utf-8"))
     assert report["computed"] == 2 and report["input"]["file"] == "records.csv"
+    validation = json.loads(result.eis.analysis_validation_path.read_text(encoding="utf-8"))
+    assert validation["source"] == {"filename": "time_domain_spectra.csv", "sha256": report["spectra"]["sha256"]}
     results = json.loads(result.eis.analysis_results_path.read_text(encoding="utf-8"))
     kk = [r for r in results["dimensions"]["response"] if r["record_type"] == "response.eis_kk"]
     assert len(kk) == 2 and all(r["metrics"]["maximum_normalized_residual"]["value"] < 0.01 for r in kk)
