@@ -629,7 +629,9 @@ def _net_capacity(
     reported_capacity_finite_coverage_min: float,
 ) -> tuple[np.ndarray, str, list[str]]:
     flags: list[str] = []
-    if {"charge_capacity_ah", "discharge_capacity_ah"} <= set(frame.columns):
+    directional = ("charge_capacity_ah", "discharge_capacity_ah")
+    # A one-direction BDS export can include an empty placeholder for the other counter.
+    if all(name in frame.columns and frame[name].null_count() < frame.height for name in directional):
         charge = frame["charge_capacity_ah"].cast(pl.Float64, strict=False).to_numpy()
         discharge = frame["discharge_capacity_ah"].cast(pl.Float64, strict=False).to_numpy()
         _, charge_flags = reported_delta(charge)

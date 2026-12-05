@@ -78,6 +78,28 @@ def test_reported_capacity_is_validated_within_one_cycle() -> None:
     }
 
 
+def test_an_empty_direction_has_the_same_capacity_evidence_as_an_absent_column() -> None:
+    frame = pl.DataFrame(
+        {
+            "test_time_s": [0.0, 1.0, 2.0],
+            "current_a": [1.0, 1.0, 1.0],
+            "charge_capacity_ah": [0.0, 0.0003, 0.0006],
+        }
+    )
+    options = {
+        "sampling_interval_outlier_factor": 5.0,
+        "reported_capacity_finite_coverage_min": 0.99,
+    }
+    before, before_details = analysis_capacity(frame, **options)
+    with_placeholder = frame.with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("discharge_capacity_ah")
+    )
+    after, after_details = analysis_capacity(with_placeholder, **options)
+
+    np.testing.assert_array_equal(after, before)
+    assert after_details == before_details
+
+
 def test_analysis_frame_excludes_only_rows_without_finite_time() -> None:
     frame = pl.DataFrame(
         {
