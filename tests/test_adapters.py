@@ -162,6 +162,12 @@ def test_formal_bdf_adapter_uses_provider_and_maps_label_variants(
         return fake if name == "bdf" else real_import(name)
 
     monkeypatch.setattr(adapters.importlib, "import_module", import_module)
+    real_version = adapters.importlib.metadata.version
+    monkeypatch.setattr(
+        adapters.importlib.metadata,
+        "version",
+        lambda name: "0.1.0" if name == "batterydf" else real_version(name),
+    )
     normalized = tmp_path / "normalized_data.bdf.parquet"
     report_path = tmp_path / "bdf_validation_report.json"
 
@@ -197,6 +203,45 @@ def test_formal_bdf_provider_failure_never_falls_back_to_bds(tmp_path: Path, mon
             tmp_path / "normalized_data.bdf.parquet",
             tmp_path / "bdf_validation_report.json",
         )
+
+
+def test_formal_bdf_tuple_keeps_unknown_columns_and_metadata(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "input.bdf.parquet"
+    table = pl.DataFrame(
+        {
+            "Test Time / s": [0.0, 1.0],
+            "Voltage / V": [3.0, 3.1],
+            "Current / A": [1.0, 1.0],
+            "instrument_state": ["active", None],
+        }
+    )
+    receipt = object()
+
+    def read(path, *, normalize, validate, include_unknown=False):
+        assert path == source and normalize and validate and include_unknown
+        return table, receipt
+
+    def validate(frame, *, report, raise_on_error):
+        import pandas as pd
+
+        assert isinstance(frame, pd.DataFrame)
+        assert frame["instrument_state"].iloc[0] == "active"
+        assert pd.isna(frame["instrument_state"].iloc[1])
+        return {"ok": True}
+
+    def save(frame, path, *, labels, metadata=None):
+        assert frame is table and metadata is receipt and labels == "preferred"
+        frame.write_parquet(path)
+
+    fake = SimpleNamespace(read=read, validate=validate, save=save)
+    original = adapters.importlib.import_module
+    monkeypatch.setattr(
+        adapters.importlib, "import_module", lambda name: fake if name == "bdf" else original(name)
+    )
+    data, _, _, _ = convert_with_bdf(
+        source, tmp_path / "normalized.parquet", tmp_path / "report.json"
+    )
+    assert data["instrument_state"].to_list() == ["active", None]
 
 
 def test_auto_routes_explicit_and_plain_canonical_bdf(tmp_path: Path) -> None:
