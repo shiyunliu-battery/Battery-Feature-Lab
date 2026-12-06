@@ -222,6 +222,15 @@ def convert_with_bdf(
     canonical = exported.rename(
         _bdf_renames(exported.columns, _BDF_TO_CANONICAL | _BDF_MACHINE_TO_CANONICAL)
     ).with_row_index("_source_row")
+    if "test_time_s" in canonical.columns:
+        time = canonical["test_time_s"].cast(pl.Float64)
+        reversal = time.diff().lt(0).arg_true().head(1)
+        if not reversal.is_empty():
+            index = int(reversal[0])
+            raise ValueError(
+                f"BDF handoff contains backward-test-time at rows {index}–{index + 1}: "
+                f"{time[index - 1]} s → {time[index]} s"
+            )
     serializable_validation = json.loads(
         json.dumps(validation, ensure_ascii=False, allow_nan=False)
     )
