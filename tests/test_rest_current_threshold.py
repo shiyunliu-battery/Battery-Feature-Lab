@@ -1,7 +1,7 @@
 """The rest-current threshold reaches the analysis from ``analyze`` and the CLI.
 
 Without a source step type, phase segments are cut where the current crosses the threshold. These
-tests use a generic export without step or step-type columns whose rest current reads a few
+tests use an Arbin-style export without step or step-type columns whose rest current reads a few
 milliamps, as a large cell on a high-range channel does.
 """
 
@@ -17,12 +17,12 @@ from battery_feature_lab.cli import main
 def _noisy_rest_csv(tmp_path: Path) -> Path:
     """Charge 20 A for 300 s, rest 600 s with +/-3 mA noise, discharge 20 A for 300 s; 1 s samples."""
 
-    rows = ["Time_s,Current_A,Voltage_V"]
+    rows = ["Data_Point,Test_Time(s),Current(A),Voltage(V)"]
     t = 0
     for current, seconds, v0, slope in ((20.0, 300, 3.3, 0.001), (None, 600, 3.6, 0.0), (-20.0, 300, 3.55, -0.001)):
         for k in range(seconds):
             value = current if current is not None else (0.003 if k % 2 else -0.002)
-            rows.append(f"{t},{value},{v0 + slope * k:.5f}")
+            rows.append(f"{t + 1},{t},{value},{v0 + slope * k:.5f}")
             t += 1
     path = tmp_path / "cell.csv"
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")

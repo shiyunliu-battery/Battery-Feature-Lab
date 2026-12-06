@@ -9,6 +9,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import bds
@@ -88,9 +89,14 @@ def prepare_input_handoff(
     selected = detect_input_adapter(input_path) if input_adapter == "auto" else input_adapter
     if selected == "bds":
         report_path = output_dir / "bds_conversion_report.json"
-        frame, report = convert_with_bds(input_path, normalized_path, report_path)
-        payload = report_dict(report)
-        conformance = _validate_bds_partial_handoff(frame, payload)
+        with TemporaryDirectory(dir=output_dir) as directory:
+            staged_data = Path(directory) / normalized_path.name
+            staged_report = Path(directory) / report_path.name
+            frame, report = convert_with_bds(input_path, staged_data, staged_report)
+            payload = report_dict(report)
+            conformance = _validate_bds_partial_handoff(frame, payload)
+            staged_data.replace(normalized_path)
+            staged_report.replace(report_path)
         return InputHandoff(
             frame=frame,
             adapter="bds",
@@ -103,6 +109,11 @@ def prepare_input_handoff(
             adapter_metadata=dict(payload.get("metadata", {})),
         )
     if selected == "bdf":
+        source_report = input_path.with_suffix(input_path.suffix + ".conversion-report.json")
+        if input_path.name == "normalized_data.bdf.parquet" and not source_report.is_file():
+            source_report = input_path.with_name("bds_conversion_report.json")
+        if source_report.is_file():
+            _require_charge_positive_current(json.loads(source_report.read_text(encoding="utf-8")))
         report_path = output_dir / "bdf_validation_report.json"
         frame, report_payload, adapter_metadata, provider_version = convert_with_bdf(
             input_path,
@@ -223,7 +234,7 @@ def convert_with_bdf(
 
 
 def _validate_bds_partial_handoff(frame: pl.DataFrame, payload: dict[str, Any]) -> str:
-    """Permit only measurement-channel omissions in a BDS partial handoff."""
+    """Check current direction before accepting a full or partial BDS handoff."""
 
     columns = set(frame.columns)
     missing_core = sorted({"test_time_s", "current_a"} - columns)
@@ -248,11 +259,40 @@ def _validate_bds_partial_handoff(frame: pl.DataFrame, payload: dict[str, Any]) 
     unexpected = [issue for issue in errors if issue not in allowed]
     if unexpected:
         raise ValueError(f"BDS handoff contains non-degradable validation errors: {unexpected}")
+    _require_charge_positive_current(payload)
     return (
         "bds_valid_legacy_bdf_style"
         if bool(validation.get("valid"))
         else "bds_partial_legacy_bdf_style"
     )
+
+
+def _require_charge_positive_current(payload: dict[str, Any]) -> None:
+    metadata = payload.get("metadata", {})
+    sign = metadata.get("current_sign_normalization")
+    if sign is not None:
+        verified = sign.get("effective_sign") == "charge-positive"
+    else:
+        # Older BDS reports record the adapter convention or the step-status transform.
+        verified = payload.get("current_sign") == "charge-positive" and (
+            metadata.get("raw_current_sign") in {"charge-positive", "discharge-positive"}
+            or (
+                any(
+                    item.get("column") == "current_a"
+                    and item.get("transform") == "current sign normalized to charge-positive"
+                    for item in payload.get("provenance", [])
+                )
+                and not any(
+                    warning.endswith("Used raw values for those rows.")
+                    for warning in payload.get("warnings", [])
+                )
+            )
+        )
+    if not verified:
+        raise ValueError(
+            "BDS current-sign-unverified: review the source current convention and supply "
+            "a manually verified charge-positive BDF artifact."
+        )
 
 
 def convert_with_bds(
@@ -281,6 +321,8 @@ def convert_with_bds(
     # locations with portable artifact references before public serialization.
     report.input_path = artifact_reference(input_path)
     report.output_path = artifact_reference(normalized_path)
+    if "report_outputs" in report.metadata:
+        report.metadata["report_outputs"] = {"json": artifact_reference(report_path)}
     report.write_json(report_path)
     exported = pl.read_parquet(normalized_path)
     canonical = exported.rename(_bdf_renames(exported.columns)).with_row_index("_source_row")

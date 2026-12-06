@@ -37,6 +37,9 @@ Raw files are standardized by Battery Data Steward (BDS). Existing formal Batter
 internal quantity names and retain their provider-native report; neither route silently falls back
 to the other after a provider error.
 
+The BDS handoff requires evidence that current is charge-positive. For files with unverified source
+polarity, review the source convention and supply a verified charge-positive BDF artifact.
+
 ## BDS distribution migration
 
 The source dependency now uses `battery-data-steward>=0.7.0,<0.8`; `uv.lock`

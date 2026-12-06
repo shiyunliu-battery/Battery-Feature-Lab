@@ -15,6 +15,7 @@ def test_installed_bds_cycling_and_eis_provenance(tmp_path):
         "test_time_s": [0., 1., 2., 3.],
         "voltage_v": [3., 3.1, 3.2, 3.3],
         "current_a": [1., 1., 1., 1.],
+        "Step Type": ["Charge"] * 4,
     }).write_csv(cycling)
     result = bfl.analyze(cycling, output_dir=tmp_path / "cycling-out", input_adapter="bds")
     metadata = json.loads(result.analysis_metadata_path.read_text())
