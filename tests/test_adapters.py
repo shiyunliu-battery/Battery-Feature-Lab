@@ -205,14 +205,17 @@ def test_formal_bdf_provider_failure_never_falls_back_to_bds(tmp_path: Path, mon
         )
 
 
-def test_formal_bdf_tuple_keeps_unknown_columns_and_metadata(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("times", [[0.0, 0.0, 1.0], [0.0, 1.0, 0.83]])
+def test_formal_bdf_tuple_keeps_unknown_columns_and_metadata(
+    tmp_path: Path, monkeypatch, times
+) -> None:
     source = tmp_path / "input.bdf.parquet"
     table = pl.DataFrame(
         {
-            "Test Time / s": [0.0, 1.0],
-            "Voltage / V": [3.0, 3.1],
-            "Current / A": [1.0, 1.0],
-            "instrument_state": ["active", None],
+            "Test Time / s": times,
+            "Voltage / V": [3.0, 3.1, 3.2],
+            "Current / A": [1.0, 1.0, 1.0],
+            "instrument_state": ["active", None, None],
         }
     )
     receipt = object()
@@ -238,10 +241,15 @@ def test_formal_bdf_tuple_keeps_unknown_columns_and_metadata(tmp_path: Path, mon
     monkeypatch.setattr(
         adapters.importlib, "import_module", lambda name: fake if name == "bdf" else original(name)
     )
-    data, _, _, _ = convert_with_bdf(
-        source, tmp_path / "normalized.parquet", tmp_path / "report.json"
-    )
-    assert data["instrument_state"].to_list() == ["active", None]
+    output, report = tmp_path / "normalized.parquet", tmp_path / "report.json"
+    if times[-1] < times[-2]:
+        with pytest.raises(ValueError, match="backward-test-time at rows 2–3"):
+            convert_with_bdf(source, output, report)
+        assert not report.exists()
+    else:
+        data, _, _, _ = convert_with_bdf(source, output, report)
+        assert data["test_time_s"].to_list() == times
+        assert data["instrument_state"].to_list() == ["active", None, None]
 
 
 def test_auto_routes_explicit_and_plain_canonical_bdf(tmp_path: Path) -> None:
