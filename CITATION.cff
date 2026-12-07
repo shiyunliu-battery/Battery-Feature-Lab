@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use Battery Feature Lab, please cite this software."
 title: "Battery Feature Lab"
 type: software
-version: 0.11.1
-date-released: 2026-12-02
+version: 0.11.2
+date-released: 2026-12-07
 authors:
   - family-names: "Liu"
     given-names: "Shiyun"
