@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.2 — 2026-12-07
+
+- Require Battery Data Steward 0.7.8 or later (`>=0.7.8,<0.8`; before, `>=0.7.0`). BDS 0.7.8 records the
+  requested and effective current signs and keeps measured current when a conversion is unverified, traces
+  NEWARE clock columns to their inputs, runs sampling checks on positive intervals when equal timestamps
+  are the only non-increasing ones, and adds readers for BioLogic PEIS `.mpr` version 11, Digatron, Gamry
+  and Scienlab exports. BFL's code is unchanged: its tests pass on BDS 0.7.8, and five raw tester exports
+  (Maccor, BioLogic, Elektro-Automatik, Neware, Arbin) give the same analysis results as with BDS 0.7.6
+  and 0.7.7 through Battery Context.
+- The development lock holds BDS 0.7.8 (it held 0.7.2), so CI tests the release's own dependency.
+
 ## 0.11.1 — 2026-12-02
 
 - Fix: a probe frequency equal to a measured frequency (within a relative 1e-12) takes that point's
