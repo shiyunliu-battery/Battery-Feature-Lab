@@ -285,10 +285,29 @@ def convert_with_bds(
     outputs = report.metadata.get("report_outputs") if isinstance(getattr(report, "metadata", None), dict) else None
     if isinstance(outputs, dict):
         report.metadata["report_outputs"] = {fmt: artifact_reference(path) for fmt, path in outputs.items()}
+        _portable_sidecar(normalized_path)
     report.write_json(report_path)
     exported = pl.read_parquet(normalized_path)
     canonical = exported.rename(_bdf_renames(exported.columns)).with_row_index("_source_row")
     return canonical, report
+
+
+def _portable_sidecar(normalized_path: Path) -> None:
+    """The conversion report BDS writes beside the Parquet in BFL's output folder holds the same host paths
+    (input_path, output_path, metadata.report_outputs): replace them with file names, as in BFL's own copy, so the
+    folder's files do not depend on where the run was made."""
+
+    sidecar = normalized_path.with_suffix(normalized_path.suffix + ".conversion-report.json")
+    if not sidecar.is_file():
+        return
+    payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    for key in ("input_path", "output_path"):
+        if isinstance(payload.get(key), str):
+            payload[key] = artifact_reference(payload[key])
+    metadata = payload.get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("report_outputs"), dict):
+        metadata["report_outputs"] = {fmt: artifact_reference(p) for fmt, p in metadata["report_outputs"].items()}
+    sidecar.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _bdf_renames(columns: list[str], labels: dict[str, str] | None = None) -> dict[str, str]:
