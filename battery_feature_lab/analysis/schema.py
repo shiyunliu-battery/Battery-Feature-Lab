@@ -84,6 +84,31 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "metadata_quantization_relative_increment_epsilon": 1e-9,
     "metadata_voltage_quantization_increment_min_v": 0.001,
     "metadata_nonvoltage_quantization_increment_min": 0.01,
+    # Test structure (pulses, GITT, low-rate runs, state-of-charge basis). Defaults are first
+    # choices that await domain review; every record states the values it used.
+    "pulse_max_capacity_fraction": 0.05,
+    "pulse_min_samples": 3.0,
+    "pulse_min_group_size": 3.0,
+    "pulse_duration_relative_tolerance": 0.1,
+    "pulse_block_gap_capacity_fraction": 0.3,
+    "pulse_time_gap_factor": 5.0,
+    "gitt_step_capacity_fraction_min": 0.005,
+    "gitt_step_capacity_fraction_max": 0.25,
+    "gitt_rest_to_step_ratio_min": 0.5,
+    "gitt_min_steps": 5.0,
+    "low_rate_max_c_rate": 0.1,
+    "low_rate_min_capacity_fraction": 0.8,
+    "voltage_limit_tolerance_v": 0.02,
+    # Equivalent-circuit fits (PyBOP).
+    "ecm_max_fits": 40.0,
+    "ecm_start_count": 3.0,
+    "ecm_start_agreement_factor": 1.25,
+    "ecm_bound_margin_fraction": 0.02,
+    "ecm_min_rest_to_tau_ratio": 3.0,
+    "ecm_min_window_to_tau_ratio": 2.0,
+    "ecm_min_branch_to_noise_ratio": 3.0,
+    "ecm_second_order_rmse_gain_min": 0.15,
+    "ecm_relative_rmse_max": 0.1,
 })
 
 
@@ -106,6 +131,9 @@ class AnalysisConfig:
     rest_current_threshold_a: float = 1e-4
     sampling_interval_outlier_factor: float = 5.0
     analysis_policy: dict[str, float] = field(default_factory=dict)
+    voltage_limits_v: tuple[float, float] | None = None
+    ecm_fit: str = "auto"
+    ocv_source: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "output_dir", Path(self.output_dir))
@@ -134,6 +162,11 @@ class AnalysisConfig:
             "relaxation_end_window_min_samples",
             "curve_max_points",
             "metadata_quantization_min_samples",
+            "pulse_min_samples",
+            "pulse_min_group_size",
+            "gitt_min_steps",
+            "ecm_max_fits",
+            "ecm_start_count",
         ):
             if not policy[integer_name].is_integer():
                 raise ValueError(f"analysis_policy value must be an integer: {integer_name}")
@@ -180,6 +213,15 @@ class AnalysisConfig:
         object.__setattr__(self, "analysis_policy", policy)
         if self.input_adapter not in {"auto", "bds", "bdf"}:
             raise ValueError("input_adapter must be one of: auto, bds, bdf")
+        if self.ecm_fit not in {"auto", "off"}:
+            raise ValueError("ecm_fit must be one of: auto, off")
+        if self.ocv_source not in {None, "gitt", "low_rate", "pulse_rest"}:
+            raise ValueError("ocv_source must be one of: gitt, low_rate, pulse_rest")
+        if self.voltage_limits_v is not None:
+            limits = tuple(float(x) for x in self.voltage_limits_v)
+            if len(limits) != 2 or not all(math.isfinite(x) for x in limits) or limits[0] == limits[1]:
+                raise ValueError("voltage_limits_v must be two different finite voltages")
+            object.__setattr__(self, "voltage_limits_v", tuple(sorted(limits)))
         object.__setattr__(
             self,
             "pulse_resistance_times_s",

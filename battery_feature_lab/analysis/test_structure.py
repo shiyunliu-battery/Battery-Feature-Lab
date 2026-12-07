@@ -1,0 +1,596 @@
+"""Test structure found from the signal alone.
+
+The module answers four questions about a whole file, without a declared protocol:
+
+1. Which short current steps are a deliberate pulse test, whatever their length, and which are accidents?
+2. Which stretches are GITT, low-rate (pseudo-OCV) or full charge and discharge runs?
+3. What state-of-charge basis do the measured full charge and discharge give?
+4. Which open-circuit-voltage sources does the file hold?
+
+Everything here is deterministic and generic: no cell chemistry, no cycler and no pulse length is assumed.
+The thresholds are entries of ``DEFAULT_ANALYSIS_POLICY`` and are written into every record's parameters.
+"""
+
+from __future__ import annotations
+
+from itertools import pairwise
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from battery_feature_lab.analysis.operation import _phase_segments
+from battery_feature_lab.analysis.schema import AnalysisConfig
+
+ACTIVE = ("charge", "discharge")
+
+
+# ---------------------------------------------------------------------------------------------------
+# Signal and segments
+
+
+def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
+    """Arrays, cumulative charge and phase segments of a whole file (charge-positive current)."""
+
+    t = frame["test_time_s"].cast(pl.Float64).to_numpy()
+    current = frame["current_a"].cast(pl.Float64).to_numpy()
+    voltage = frame["voltage_v"].cast(pl.Float64).to_numpy()
+    dt = np.diff(t, append=t[-1])
+    dt[dt < 0] = 0.0
+    finite_dt = dt[dt > 0]
+    dt_median = float(np.median(finite_dt)) if finite_dt.size else 0.0
+    zoh = np.nan_to_num(current, nan=0.0) * dt
+    q_signed = np.cumsum(zoh) / 3600.0
+    q_abs = np.cumsum(np.abs(zoh)) / 3600.0
+    phases = _phase_segments(frame, config.rest_current_threshold_a)
+    gap_factor = config.policy("pulse_time_gap_factor")
+    records = frame["record_index"].to_numpy() if "record_index" in frame.columns else None
+    cycle = (
+        frame["cycle_index"].cast(pl.Float64, strict=False).to_numpy()
+        if "cycle_index" in frame.columns
+        else None
+    )
+    segments: list[dict[str, Any]] = []
+    for number, phase in enumerate(phases):
+        i0, i1 = phase["start"], phase["end"]
+        last = i1 - 1
+        seg_dt = dt[i0:last] if last > i0 else np.array([])
+        inner = current[i0 + 1 : last] if i1 - i0 >= 5 else current[i0:i1]
+        i_med = float(np.nanmedian(current[i0:i1]))
+        plateau = float(np.nanmedian(inner)) if inner.size else i_med
+        plateau_cv = (
+            float(np.nanstd(inner) / max(abs(plateau), 1e-12)) if inner.size else float("nan")
+        )
+        before = q_signed[i0 - 1] if i0 > 0 else 0.0
+        segments.append(
+            {
+                "number": number,
+                "phase": phase["phase"],
+                "start": i0,
+                "end": i1,
+                "duration_s": float(phase["duration_s"]),
+                "samples": int(i1 - i0),
+                "current_a": plateau,
+                "current_cv": plateau_cv,
+                "median_current_a": i_med,
+                "q_signed_ah": float(q_signed[last] - before),
+                "q_abs_ah": float(q_abs[last] - (q_abs[i0 - 1] if i0 > 0 else 0.0)),
+                "v_start": float(voltage[i0]),
+                "v_end": float(voltage[last]),
+                "t_start": float(t[i0]),
+                "has_time_gap": bool(
+                    seg_dt.size > 1
+                    and float(np.median(seg_dt)) > 0
+                    and float(np.max(seg_dt)) > gap_factor * float(np.median(seg_dt))
+                ),
+                "step_index": phase.get("source_step_index"),
+                "source_interval": phase["source_interval"],
+                "cycle_start": (
+                    None
+                    if cycle is None or not np.isfinite(cycle[i0])
+                    else int(cycle[i0])
+                ),
+                "record_start": int(records[i0]) if records is not None else None,
+            }
+        )
+    return {
+        "t": t,
+        "i": current,
+        "v": voltage,
+        "q_signed": q_signed,
+        "q_abs": q_abs,
+        "dt_median_s": dt_median,
+        "segments": segments,
+        "phases": phases,
+    }
+
+
+def merge_runs(signal: dict[str, Any]) -> list[dict[str, Any]]:
+    """Contiguous charge (or discharge) segments, such as a CC step and its CV step, as one run."""
+
+    runs: list[dict[str, Any]] = []
+    for seg in signal["segments"]:
+        if seg["phase"] not in ACTIVE:
+            continue
+        previous = runs[-1] if runs else None
+        if (
+            previous is not None
+            and previous["phase"] == seg["phase"]
+            and previous["last_segment"] == seg["number"] - 1
+        ):
+            previous["last_segment"] = seg["number"]
+            previous["end"] = seg["end"]
+            previous["duration_s"] += seg["duration_s"]
+            previous["q_signed_ah"] += seg["q_signed_ah"]
+            previous["q_abs_ah"] += seg["q_abs_ah"]
+            previous["v_end"] = seg["v_end"]
+            previous["has_time_gap"] = previous["has_time_gap"] or seg["has_time_gap"]
+            continue
+        runs.append(
+            {
+                "phase": seg["phase"],
+                "first_segment": seg["number"],
+                "last_segment": seg["number"],
+                "start": seg["start"],
+                "end": seg["end"],
+                "t_start": seg["t_start"],
+                "duration_s": seg["duration_s"],
+                "q_signed_ah": seg["q_signed_ah"],
+                "q_abs_ah": seg["q_abs_ah"],
+                "v_start": seg["v_start"],
+                "v_end": seg["v_end"],
+                "has_time_gap": seg["has_time_gap"],
+                "first_current_a": seg["current_a"],
+            }
+        )
+    return runs
+
+
+# ---------------------------------------------------------------------------------------------------
+# Voltage limits and the state-of-charge basis
+
+
+def voltage_limits(
+    runs: list[dict[str, Any]],
+    declared: tuple[float, float] | None,
+    tolerance_v: float,
+) -> dict[str, Any]:
+    """Cell voltage limits: declared if given, else the end voltage that large runs agree on."""
+
+    if declared is not None:
+        low, high = sorted(float(x) for x in declared)
+        return {"lower_v": low, "upper_v": high, "basis": "declared", "tolerance_v": tolerance_v}
+    big = [r for r in runs if r["q_abs_ah"] >= 0.5 * max((x["q_abs_ah"] for x in runs), default=0)]
+    upper_ends = sorted(r["v_end"] for r in big if r["phase"] == "charge")
+    lower_ends = sorted(r["v_end"] for r in big if r["phase"] == "discharge")
+    result: dict[str, Any] = {
+        "lower_v": None,
+        "upper_v": None,
+        "basis": "not_verified",
+        "tolerance_v": tolerance_v,
+    }
+    agreed = 0
+    if upper_ends:
+        top = upper_ends[-1]
+        members = [v for v in upper_ends if top - v <= tolerance_v]
+        result["upper_v"] = float(np.median(members))
+        agreed += len(members) >= 2
+    if lower_ends:
+        bottom = lower_ends[0]
+        members = [v for v in lower_ends if v - bottom <= tolerance_v]
+        result["lower_v"] = float(np.median(members))
+        agreed += len(members) >= 2
+    if result["upper_v"] is not None and result["lower_v"] is not None and agreed == 2:
+        result["basis"] = "inferred_from_repeated_run_ends"
+    return result
+
+
+def soc_basis(
+    signal: dict[str, Any],
+    runs: list[dict[str, Any]],
+    limits: dict[str, Any],
+    nominal_capacity_ah: float | None,
+) -> dict[str, Any]:
+    """Anchor 100 % at the end of a charge that reached the upper limit and 0 % at the end of a
+    discharge that reached the lower limit; the capacities between anchors are the measured ones."""
+
+    tol = limits["tolerance_v"]
+    upper, lower = limits.get("upper_v"), limits.get("lower_v")
+    anchors: list[dict[str, Any]] = []
+    for run in runs:
+        if run["has_time_gap"]:
+            continue
+        if run["phase"] == "charge" and upper is not None and run["v_end"] >= upper - tol:
+            anchors.append({"soc": 1.0, "index": run["end"] - 1, "run": run})
+        elif run["phase"] == "discharge" and lower is not None and run["v_end"] <= lower + tol:
+            anchors.append({"soc": 0.0, "index": run["end"] - 1, "run": run})
+    q = signal["q_signed"]
+    # Keep one anchor per consecutive repeat of the same state (the last one: the cell rests there).
+    kept: list[dict[str, Any]] = []
+    for anchor in anchors:
+        if kept and kept[-1]["soc"] == anchor["soc"]:
+            kept[-1] = anchor
+        else:
+            kept.append(anchor)
+    intervals = []
+    for a, b in pairwise(kept):
+        dq = float(q[b["index"]] - q[a["index"]])
+        intervals.append(
+            {
+                "from_soc": a["soc"],
+                "to_soc": b["soc"],
+                "capacity_ah": abs(dq),
+                "direction": "discharge" if a["soc"] > b["soc"] else "charge",
+                "start_index": a["index"],
+                "end_index": b["index"],
+                "sign_consistent": bool((dq < 0) == (a["soc"] > b["soc"])),
+            }
+        )
+    intervals = [x for x in intervals if x["sign_consistent"] and x["capacity_ah"] > 0]
+    n = len(q)
+    soc = np.full(n, np.nan)
+    status = "not_available"
+    reasons: list[str] = []
+    if limits.get("upper_v") is None or limits.get("lower_v") is None:
+        reasons.append("no_voltage_limits")
+    if intervals:
+        status = "anchored_by_measured_full_charge_and_discharge"
+        for iv in intervals:
+            lo, hi = iv["start_index"], iv["end_index"]
+            span = q[hi] - q[lo]
+            soc[lo : hi + 1] = iv["from_soc"] + (q[lo : hi + 1] - q[lo]) / span * (
+                iv["to_soc"] - iv["from_soc"]
+            )
+        first, last = intervals[0], intervals[-1]
+        slope_first = (first["to_soc"] - first["from_soc"]) / (
+            q[first["end_index"]] - q[first["start_index"]]
+        )
+        slope_last = (last["to_soc"] - last["from_soc"]) / (
+            q[last["end_index"]] - q[last["start_index"]]
+        )
+        i0, i1 = first["start_index"], last["end_index"]
+        soc[:i0] = first["from_soc"] + (q[:i0] - q[i0]) * slope_first
+        soc[i1 + 1 :] = last["to_soc"] + (q[i1 + 1 :] - q[i1]) * slope_last
+    elif kept and nominal_capacity_ah:
+        status = "single_anchor_with_nominal_capacity"
+        anchor = kept[-1]
+        sign = 1.0
+        soc = anchor["soc"] + sign * (q - q[anchor["index"]]) / nominal_capacity_ah
+        reasons.append("capacity_is_the_nominal_one_not_measured")
+    elif not kept:
+        reasons.append("no_charge_reached_the_upper_limit_or_discharge_the_lower_limit")
+    else:
+        reasons.append("only_one_anchor_and_no_nominal_capacity")
+    discharge_caps = [x["capacity_ah"] for x in intervals if x["direction"] == "discharge"]
+    charge_caps = [x["capacity_ah"] for x in intervals if x["direction"] == "charge"]
+    if discharge_caps:
+        reference = float(np.median(discharge_caps))
+        reference_basis = "median measured discharge capacity (100 % to 0 %)"
+    elif charge_caps:
+        reference = float(np.median(charge_caps))
+        reference_basis = "median measured charge capacity (0 % to 100 %)"
+    elif nominal_capacity_ah:
+        reference = float(nominal_capacity_ah)
+        reference_basis = "nominal capacity supplied by the caller"
+    else:
+        big = max((r["q_abs_ah"] for r in runs), default=0.0)
+        reference = float(big) if big > 0 else None
+        reference_basis = "largest single run in the file (no anchor, no nominal capacity)"
+    return {
+        "status": status,
+        "reasons": reasons,
+        "anchors": [
+            {"soc": a["soc"], "index": a["index"], "time_s": float(signal["t"][a["index"]])}
+            for a in kept
+        ],
+        "intervals": intervals,
+        "capacity_discharge_ah": float(np.median(discharge_caps)) if discharge_caps else None,
+        "capacity_charge_ah": float(np.median(charge_caps)) if charge_caps else None,
+        "discharge_capacities_ah": [float(x) for x in discharge_caps],
+        "charge_capacities_ah": [float(x) for x in charge_caps],
+        "reference_capacity_ah": reference,
+        "reference_basis": reference_basis,
+        "soc": soc,
+        "limits": limits,
+    }
+
+
+# ---------------------------------------------------------------------------------------------------
+# Pulses
+
+
+def _group_by_duration(items: list[dict[str, Any]], rel_tol: float, dt_factor: float) -> list[list]:
+    """Steps whose durations agree within a relative tolerance, or within the sampling interval
+    of the steps themselves (a 2 s step sampled every second cannot be timed better than 1 s)."""
+
+    groups: list[list[dict[str, Any]]] = []
+    for item in sorted(items, key=lambda x: x["duration_s"]):
+        if groups:
+            median = float(np.median([x["duration_s"] for x in groups[-1]]))
+            local_dt = max(item["dt_s"], float(np.median([x["dt_s"] for x in groups[-1]])))
+            if abs(item["duration_s"] - median) <= max(rel_tol * median, dt_factor * local_dt):
+                groups[-1].append(item)
+                continue
+        groups.append([item])
+    return groups
+
+
+def find_pulses(
+    signal: dict[str, Any],
+    reference_capacity_ah: float | None,
+    config: AnalysisConfig,
+) -> dict[str, Any]:
+    """Pulse candidates, the groups that make them a test, and the blocks of such groups."""
+
+    segs = signal["segments"]
+    capacity = reference_capacity_ah
+    max_fraction = config.policy("pulse_max_capacity_fraction")
+    plateau_cv_max = config.policy("current_step_plateau_cv_max")
+    min_samples = int(config.policy("pulse_min_samples"))
+    min_group = int(config.policy("pulse_min_group_size"))
+    duration_tol = config.policy("pulse_duration_relative_tolerance")
+    candidates: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    for index, seg in enumerate(segs):
+        if seg["phase"] not in ACTIVE or index == 0 or index == len(segs) - 1:
+            continue
+        before, after = segs[index - 1], segs[index + 1]
+        reasons = []
+        if before["phase"] != "rest":
+            continue  # a step that does not start from rest is not a pulse candidate at all
+        if after["phase"] != "rest":
+            reasons.append("not_followed_by_rest")
+        if seg["samples"] < min_samples:
+            reasons.append("fewer_samples_than_policy")
+        if seg["has_time_gap"]:
+            reasons.append("time_gap_inside_the_step")
+        if not np.isfinite(seg["current_cv"]) or seg["current_cv"] > plateau_cv_max:
+            reasons.append("current_not_constant")
+        rest_dt = before["duration_s"] / max(before["samples"], 1)
+        if before["duration_s"] < max(1.0, 2.0 * rest_dt):
+            reasons.append("rest_before_too_short")
+        if capacity and seg["q_abs_ah"] / capacity > max_fraction:
+            reasons.append("moves_more_charge_than_a_pulse")
+        item = {
+            "segment": index,
+            "direction": seg["phase"],
+            "duration_s": seg["duration_s"],
+            "current_a": seg["current_a"],
+            "q_abs_ah": seg["q_abs_ah"],
+            "dt_s": seg["duration_s"] / max(seg["samples"], 1),
+            "rest_before_s": before["duration_s"],
+            "rest_after_s": after["duration_s"],
+            "start": seg["start"],
+            "end": seg["end"],
+            "reasons": reasons,
+        }
+        (rejected if reasons else candidates).append(item)
+    accepted: list[dict[str, Any]] = []
+    for group in _group_by_duration(candidates, duration_tol, 1.5):
+        if len(group) >= min_group:
+            accepted.extend(group)
+        else:
+            for item in group:
+                item["reasons"].append(f"fewer_than_{min_group}_steps_of_equal_duration")
+                rejected.append(item)
+    accepted.sort(key=lambda x: x["segment"])
+    # Blocks: a run of accepted pulses; more than a fraction of the capacity moved without a pulse
+    # (a cycling stretch between two reference tests) starts a new block.
+    gap_fraction = config.policy("pulse_block_gap_capacity_fraction")
+    blocks: list[list[dict[str, Any]]] = []
+    for pulse in accepted:
+        if blocks:
+            prev = blocks[-1][-1]
+            moved = signal["q_abs"][pulse["start"]] - signal["q_abs"][prev["end"] - 1]
+            if capacity and moved > gap_fraction * capacity:
+                blocks.append([pulse])
+                continue
+            blocks[-1].append(pulse)
+        else:
+            blocks.append([pulse])
+    return {"accepted": accepted, "rejected": rejected, "blocks": blocks}
+
+
+# ---------------------------------------------------------------------------------------------------
+# GITT and low-rate runs
+
+
+def find_gitt(
+    signal: dict[str, Any],
+    reference_capacity_ah: float | None,
+    pulse_blocks: list[list[dict[str, Any]]],
+    config: AnalysisConfig,
+) -> list[list[dict[str, Any]]]:
+    """Regular constant-current steps, each followed by a long rest, that are not part of a pulse
+    test: the steps of a galvanostatic intermittent titration."""
+
+    segs = signal["segments"]
+    capacity = reference_capacity_ah
+    if not capacity:
+        return []
+    low = config.policy("gitt_step_capacity_fraction_min")
+    high = config.policy("gitt_step_capacity_fraction_max")
+    rest_ratio = config.policy("gitt_rest_to_step_ratio_min")
+    min_group = int(config.policy("gitt_min_steps"))
+    taken = [(b[0]["start"], b[-1]["end"]) for b in pulse_blocks if b]
+    candidates = []
+    for index, seg in enumerate(segs[:-1]):
+        if seg["phase"] not in ACTIVE or seg["has_time_gap"]:
+            continue
+        if any(a <= seg["start"] < b for a, b in taken):
+            continue
+        after = segs[index + 1]
+        fraction = seg["q_abs_ah"] / capacity
+        if (
+            low <= fraction <= high
+            and after["phase"] == "rest"
+            and after["duration_s"] >= rest_ratio * seg["duration_s"]
+            and np.isfinite(seg["current_cv"])
+            and seg["current_cv"] <= config.policy("current_step_plateau_cv_max")
+        ):
+            candidates.append(
+                {
+                    "segment": index,
+                    "direction": seg["phase"],
+                    "duration_s": seg["duration_s"],
+                    "current_a": seg["current_a"],
+                    "q_abs_ah": seg["q_abs_ah"],
+                    "dt_s": seg["duration_s"] / max(seg["samples"], 1),
+                    "rest_after_s": after["duration_s"],
+                    "start": seg["start"],
+                    "end": seg["end"],
+                }
+            )
+    out = []
+    for group in _group_by_duration(
+        candidates,
+        config.policy("pulse_duration_relative_tolerance"),
+        1.5,
+    ):
+        if len(group) >= min_group:
+            out.append(sorted(group, key=lambda x: x["segment"]))
+    return out
+
+
+def find_low_rate_runs(
+    runs: list[dict[str, Any]],
+    reference_capacity_ah: float | None,
+    config: AnalysisConfig,
+) -> list[dict[str, Any]]:
+    """Runs that cover most of the capacity at a low rate: pseudo-OCV curves."""
+
+    if not reference_capacity_ah:
+        return []
+    max_rate = config.policy("low_rate_max_c_rate")
+    min_fraction = config.policy("low_rate_min_capacity_fraction")
+    out = []
+    for run in runs:
+        c_rate = abs(run["first_current_a"]) / reference_capacity_ah
+        if (
+            run["q_abs_ah"] / reference_capacity_ah >= min_fraction
+            and c_rate <= max_rate
+            and not run["has_time_gap"]
+        ):
+            out.append({**run, "c_rate": float(c_rate)})
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------
+# Open-circuit-voltage sources
+
+
+def _rest_end_voltage(signal: dict[str, Any], seg: dict[str, Any]) -> float | None:
+    v = signal["v"][seg["start"] : seg["end"]]
+    v = v[np.isfinite(v)]
+    if v.size < 3:
+        return None
+    tail = max(3, int(0.05 * v.size))
+    return float(np.median(v[-tail:]))
+
+
+def ocv_sources(
+    signal: dict[str, Any],
+    soc: np.ndarray,
+    pulse_blocks: list[list[dict[str, Any]]],
+    gitt_groups: list[list[dict[str, Any]]],
+    low_rate_runs: list[dict[str, Any]],
+    config: AnalysisConfig,
+) -> dict[str, dict[str, Any]]:
+    """Each open-circuit-voltage source the file holds, as its own table (never merged)."""
+
+    segs = signal["segments"]
+    sources: dict[str, dict[str, Any]] = {}
+    # GITT: the voltage at the end of the rest after each titration step.
+    points = []
+    for group in gitt_groups:
+        for step in group:
+            rest = segs[step["segment"] + 1]
+            v = _rest_end_voltage(signal, rest)
+            s = soc[step["end"] - 1] if np.isfinite(soc[step["end"] - 1]) else None
+            if v is not None and s is not None:
+                points.append({"soc": float(s), "voltage_v": v, "rest_s": rest["duration_s"]})
+    if points:
+        sources["gitt"] = {"kind": "points", "points": sorted(points, key=lambda p: p["soc"])}
+    # Low rate: charge and discharge curves, averaged on a SOC grid when both exist.
+    curves: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for run in low_rate_runs:
+        s = soc[run["start"] : run["end"]]
+        v = signal["v"][run["start"] : run["end"]]
+        keep = np.isfinite(s) & np.isfinite(v)
+        if keep.sum() < 20:
+            continue
+        s, v = s[keep], v[keep]
+        order = np.argsort(s)
+        curves.setdefault(run["phase"], (s[order], v[order]))
+    if curves:
+        grid = np.linspace(0.02, 0.98, 49)
+        branch_values = {
+            name: np.interp(grid, s, v, left=np.nan, right=np.nan) for name, (s, v) in curves.items()
+        }
+        if len(branch_values) == 2:
+            merged = np.nanmean(np.vstack(list(branch_values.values())), axis=0)
+            branch = "mean of the charge and the discharge curve"
+        else:
+            name, merged = next(iter(branch_values.items()))
+            branch = f"{name} curve only (polarisation not cancelled)"
+        sources["low_rate"] = {
+            "kind": "curve",
+            "branch": branch,
+            "c_rates": [float(r["c_rate"]) for r in low_rate_runs],
+            "points": [
+                {"soc": float(s), "voltage_v": float(v)}
+                for s, v in zip(grid, merged)
+                if np.isfinite(v)
+            ],
+        }
+    # Pulse tests: the rest voltage before the pulses that follow the longest rests of each block.
+    points = []
+    for block in pulse_blocks:
+        longest = max(p["rest_before_s"] for p in block)
+        for pulse in block:
+            if pulse["rest_before_s"] >= 0.5 * longest:
+                seg = segs[pulse["segment"] - 1]
+                v = _rest_end_voltage(signal, seg)
+                s = soc[pulse["start"]] if np.isfinite(soc[pulse["start"]]) else None
+                if v is not None and s is not None:
+                    points.append({"soc": float(s), "voltage_v": v, "rest_s": seg["duration_s"]})
+    if points:
+        unique: dict[int, dict[str, Any]] = {}
+        for p in points:  # one point per 1 % of SOC: the first (pulses of one set share the rest)
+            unique.setdefault(round(p["soc"] * 100), p)
+        sources["pulse_rest"] = {
+            "kind": "points",
+            "points": sorted(unique.values(), key=lambda p: p["soc"]),
+        }
+    return sources
+
+
+def choose_ocv(sources: dict[str, dict[str, Any]], preferred: str | None = None) -> str | None:
+    """The source used for slopes: the preferred one if the file has it; GITT, then low rate,
+    then the pulse-test rests. When only one source exists it is the one."""
+
+    if preferred and preferred in sources:
+        return preferred
+    for name in ("gitt", "low_rate", "pulse_rest"):
+        if name in sources:
+            return name
+    return None
+
+
+def ocv_slope_v_per_soc(source: dict[str, Any] | None, soc: float, half_width: float = 0.1) -> float | None:
+    """Local slope dOCV/dSOC (V per unit SOC) from the chosen table, by a least-squares line over
+    the points within ``half_width`` of ``soc`` (at least three points)."""
+
+    if not source or not np.isfinite(soc):
+        return None
+    pts = source["points"]
+    s = np.array([p["soc"] for p in pts])
+    v = np.array([p["voltage_v"] for p in pts])
+    near = np.abs(s - soc) <= half_width
+    if near.sum() < 3:
+        order = np.argsort(np.abs(s - soc))[:3]
+        near = np.zeros_like(near)
+        near[order] = True
+    if np.ptp(s[near]) <= 0:
+        return None
+    return float(np.polyfit(s[near], v[near], 1)[0])

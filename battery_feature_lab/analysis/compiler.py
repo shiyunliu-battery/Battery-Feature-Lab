@@ -58,6 +58,7 @@ from battery_feature_lab.analysis.schema import (
     seconds_label,
 )
 from battery_feature_lab.analysis.summary import compile_summary
+from battery_feature_lab.analysis.test_records import analyze_test_structure
 from battery_feature_lab.analysis.writer import (
     artifact_reference,
     canonical_sha256,
@@ -245,6 +246,7 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
         )
 
     records = [*operation_records, *cycle_records]
+    records.extend(_test_structure_records(frame, config, cell_id))
     if pyprobe_frame is not None:
         rest_records = analyze_rest_and_thermal(
             frame,
@@ -605,6 +607,34 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
         analysis_validation_path=validation_path,
         records=tuple(records),
     )
+
+
+def _test_structure_records(
+    frame: polars.DataFrame, config: AnalysisConfig, cell_id: str
+) -> list[dict[str, Any]]:
+    """Pulse tests, GITT, low-rate runs, SOC basis, OCV sources and equivalent-circuit fits."""
+
+    if "voltage_v" not in frame.columns or "current_a" not in frame.columns:
+        return []
+    try:
+        return analyze_test_structure(frame, config, cell_id=cell_id)
+    except Exception as exc:  # noqa: BLE001  # an analysis that cannot run is a record, not a crash
+        return [
+            make_record(
+                record_id="operation.test_structure:unavailable",
+                record_type="operation.test_structure",
+                cell_id=cell_id,
+                cycle_scope="file",
+                source_intervals=[],
+                provider="BFL",
+                method_name="test_structure",
+                provider_version="battery-feature-lab",
+                applicability_status="not_computable",
+                applicability_reasons=[f"{type(exc).__name__}: {str(exc)[:200]}"],
+                quality_status="warning",
+                quality_flags=["test_structure_failed"],
+            )
+        ]
 
 
 def _prepare_output_directory(output_dir: Path, report_filename: str) -> None:

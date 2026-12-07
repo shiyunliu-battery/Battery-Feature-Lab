@@ -34,6 +34,9 @@ dev = ["pytest>=8.0", "ruff>=0.9"]
 # impedance 1.7.1 needs NumPy 1.x; pyarrow 26 requires NumPy 2 without declaring it.
 eis = ["eisfit==0.2.0", "impedance==1.7.1", "numpy>=1.26.4,<2", "pyarrow<26"]
 bdf = ["batterydf==0.1.0"]
+# PyBOP fits first- and second-order equivalent circuits to pulse tests. PyBaMM needs NumPy 2,
+# which the eis extra above excludes: install one of the two extras, not both.
+ecm = ["pybop>=26.10,<27"]
 ai = ["openai>=2,<3"]
 
 [project.urls]

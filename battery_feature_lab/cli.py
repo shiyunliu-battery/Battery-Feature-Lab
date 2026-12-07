@@ -37,6 +37,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=1e-4,
         help="Largest current magnitude (A) treated as rest; cuts phase segments when the file has no step type.",
     )
+    command.add_argument(
+        "--voltage-limits-v",
+        type=float,
+        nargs=2,
+        metavar=("LOWER", "UPPER"),
+        help="The cell's lower and upper cutoff voltages; the state-of-charge basis checks run ends against them.",
+    )
+    command.add_argument(
+        "--ecm-fit",
+        choices=("auto", "off"),
+        default="auto",
+        help="Fit first- and second-order equivalent circuits to pulse tests with PyBOP (needs the ecm extra).",
+    )
+    command.add_argument(
+        "--ocv-source",
+        choices=("gitt", "low_rate", "pulse_rest"),
+        help="Open-circuit-voltage source for slopes; by default GITT, then low rate, then pulse rests.",
+    )
     command.add_argument("--formation-cycles-to-exclude", type=int, default=1)
     command.add_argument("--reference-window-size", type=int, default=4)
     command.add_argument(
@@ -100,6 +118,9 @@ def main(argv: list[str] | None = None) -> int:
         voltage_column=args.voltage_column,
         temperature_column=args.temperature_column,
         rest_current_threshold_a=args.rest_current_threshold_a,
+        voltage_limits_v=tuple(args.voltage_limits_v) if args.voltage_limits_v else None,
+        ecm_fit=args.ecm_fit,
+        ocv_source=args.ocv_source,
     )
     for path in result.files:
         print(path)

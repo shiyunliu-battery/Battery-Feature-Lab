@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Test structure without a declared protocol (`docs/test-structure.md`): `operation.pulse_block` (repeated
+  equal-duration steps from rest, of any length; a single step is not a pulse test), `operation.gitt`,
+  `operation.low_rate_run`, and `operation.rejected_steps` with the reason each candidate failed.
+- State of charge from measured capacity: `operation.soc_basis` anchors 100 % at a charge that reaches the
+  cell's upper cutoff and 0 % at a discharge that reaches the lower one, charge and discharge capacities
+  separately. Limits come from `voltage_limits_v` (`--voltage-limits-v`) or are inferred only where large runs
+  end at the same voltage; otherwise `not verified`.
+- Open-circuit voltage sources kept apart (`response.ocv_source`: `gitt`, `low_rate`, `pulse_rest`;
+  `ocv_source` / `--ocv-source` picks one).
+- First- and second-order equivalent-circuit fits of each pulse with PyBOP (`response.ecm_fit`,
+  `response.ecm_summary`; optional `ecm` extra, `ecm_fit="off"` / `--ecm-fit off`). An order is provided only when
+  every parameter is determined; otherwise it has no stored value and carries its reasons.
+- The thresholds are first-choice defaults awaiting domain review. The apparent DC resistance records
+  (`response.current_step`, `response.pulse_resistance`) are unchanged.
+
 ## 0.11.1 — 2026-12-02
 
 - Fix: a probe frequency equal to a measured frequency (within a relative 1e-12) takes that point's
