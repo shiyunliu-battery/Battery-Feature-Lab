@@ -281,6 +281,10 @@ def convert_with_bds(
     # locations with portable artifact references before public serialization.
     report.input_path = artifact_reference(input_path)
     report.output_path = artifact_reference(normalized_path)
+    # BDS 0.7.8 also records where it wrote its own report files (metadata.report_outputs), as host paths
+    outputs = report.metadata.get("report_outputs") if isinstance(getattr(report, "metadata", None), dict) else None
+    if isinstance(outputs, dict):
+        report.metadata["report_outputs"] = {fmt: artifact_reference(path) for fmt, path in outputs.items()}
     report.write_json(report_path)
     exported = pl.read_parquet(normalized_path)
     canonical = exported.rename(_bdf_renames(exported.columns)).with_row_index("_source_row")

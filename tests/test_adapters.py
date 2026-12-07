@@ -255,3 +255,25 @@ def test_unknown_cycle_origin_is_conservatively_unknown() -> None:
     report = SimpleNamespace(metadata={}, provenance=[])
 
     assert cycle_source(frame, report) == "unknown"
+
+
+def test_bds_report_outputs_are_recorded_as_portable_names(vendor_csv: Path, tmp_path: Path, monkeypatch) -> None:
+    """BDS 0.7.8 records where it wrote its own report files (metadata.report_outputs) as host paths; BFL keeps
+    only the file names, so a run in another folder writes the same report and metadata."""
+    real_convert = adapters.bds.convert
+
+    def convert(input_path, output_path, **kwargs):
+        report = real_convert(input_path, output_path, **kwargs)
+        sidecar = Path(output_path).with_suffix(Path(output_path).suffix + ".conversion-report.json")
+        report.metadata["report_outputs"] = {"json": str(sidecar.resolve())}
+        return report
+
+    monkeypatch.setattr(adapters.bds, "convert", convert)
+    out = tmp_path / "run"
+    out.mkdir()
+    _, report = adapters.convert_with_bds(vendor_csv, out / "normalized_data.bdf.parquet", out / "bds_conversion_report.json")
+    expected = {"json": "normalized_data.bdf.parquet.conversion-report.json"}
+    assert report.metadata["report_outputs"] == expected
+    written = json.loads((out / "bds_conversion_report.json").read_text(encoding="utf-8"))
+    assert written["metadata"]["report_outputs"] == expected
+    assert str(tmp_path) not in (out / "bds_conversion_report.json").read_text(encoding="utf-8")
