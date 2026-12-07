@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11, <3.13"
 resolution-markers = [
     "python_full_version >= '3.12' and sys_platform == 'win32'",
@@ -86,7 +86,7 @@ wheels = [
 
 [[package]]
 name = "battery-data-steward"
-version = "0.7.2"
+version = "0.7.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "openpyxl" },
@@ -95,14 +95,14 @@ dependencies = [
     { name = "reportlab" },
     { name = "xlrd" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/49/46/97f14ceaf88f43f3d63acda23fb2388c736e6b7213c44e62eae0ae850a1b/battery_data_steward-0.7.2.tar.gz", hash = "sha256:af3f96f84261a086573b8c2ac851a23a8a353b54346ee598a87a2facb77c5478", size = 159498, upload-time = "2026-11-28T00:56:52.156Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/10/75/2f4eb46f162b1c36698206399f7943c7549658f148e5e6064c566871eb20/battery_data_steward-0.7.8.tar.gz", hash = "sha256:88b960c1b5c06bddd63b18f4e65aa81a646b506a2959af4aefc17e28a26b5137", size = 243963, upload-time = "2026-12-07T00:10:10.03Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a0/3d/7da228867e7de8806892708cbf504f907238feae7122ba0185c70c7d58b5/battery_data_steward-0.7.2-py3-none-any.whl", hash = "sha256:27662f988d13f900db4a238aad5c85b785abc1561ce73af43a6be98439598f9a", size = 139342, upload-time = "2026-11-28T00:56:50.602Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/9d/ab56ce50a6bcbf48f195af69ad0e8c0b9f401d8a03cfb3629a9105e9d7fe/battery_data_steward-0.7.8-py3-none-any.whl", hash = "sha256:5f7038dcdf08aeeed9f193dd59d1349160ac5b22340f4ae51a4a4fb4dc17701e", size = 202972, upload-time = "2026-12-07T00:10:08.526Z" },
 ]
 
 [[package]]
 name = "battery-feature-lab"
-version = "0.11.0"
+version = "0.11.1"
 source = { editable = "." }
 dependencies = [
     { name = "battery-data-steward" },
