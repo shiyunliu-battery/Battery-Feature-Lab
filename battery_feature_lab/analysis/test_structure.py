@@ -39,10 +39,20 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
     dt[dt < 0] = 0.0
     finite_dt = dt[dt > 0]
     dt_median = float(np.median(finite_dt)) if finite_dt.size else 0.0
+    phases = _phase_segments(frame, config.rest_current_threshold_a)
+    # The current of the last sample of a charge or discharge run is held for the usual sample interval
+    # of that run, not across the gap to the next sample: rests are often logged much more slowly than
+    # steps (60 s against 10 s), and holding a 1.5 A step current over such a gap adds 25 mAh per step.
+    for phase in phases:
+        first, end = phase["start"], phase["end"]
+        if phase["phase"] in ACTIVE and end - first >= 3:
+            usual = dt[first : end - 1]
+            usual = usual[usual > 0]
+            if usual.size:
+                dt[end - 1] = min(dt[end - 1], float(np.median(usual)))
     zoh = np.nan_to_num(current, nan=0.0) * dt
     q_signed = np.cumsum(zoh) / 3600.0
     q_abs = np.cumsum(np.abs(zoh)) / 3600.0
-    phases = _phase_segments(frame, config.rest_current_threshold_a)
     gap_factor = config.policy("pulse_time_gap_factor")
     records = frame["record_index"].to_numpy() if "record_index" in frame.columns else None
     cycle = (
@@ -190,30 +200,41 @@ def soc_basis(
     runs: list[dict[str, Any]],
     limits: dict[str, Any],
     nominal_capacity_ah: float | None,
+    min_run_fraction: float = 0.5,
 ) -> dict[str, Any]:
-    """Anchor 100 % at the end of a charge that reached the upper limit and 0 % at the end of a
-    discharge that reached the lower limit; the capacities between anchors are the measured ones."""
+    """Anchor 100 % at the end of a large charge that reached the upper limit and 0 % at the end of a
+    large discharge that reached the lower limit; the capacities between anchors are the measured ones."""
 
     tol = limits["tolerance_v"]
     upper, lower = limits.get("upper_v"), limits.get("lower_v")
+    # A full charge or discharge is a large run: a 10 s charge pulse that touches the upper voltage at
+    # high state of charge is not one. "Large" is a fraction of the nominal capacity if it is known,
+    # else of the largest run in the file.
+    largest = max((r["q_abs_ah"] for r in runs), default=0.0)
+    size_basis = float(nominal_capacity_ah) if nominal_capacity_ah else largest
+    min_run = float(min_run_fraction) * size_basis
     anchors: list[dict[str, Any]] = []
     for run in runs:
-        if run["has_time_gap"]:
+        if run["has_time_gap"] or run["q_abs_ah"] < min_run:
             continue
         if run["phase"] == "charge" and upper is not None and run["v_end"] >= upper - tol:
             anchors.append({"soc": 1.0, "index": run["end"] - 1, "run": run})
         elif run["phase"] == "discharge" and lower is not None and run["v_end"] <= lower + tol:
             anchors.append({"soc": 0.0, "index": run["end"] - 1, "run": run})
     q = signal["q_signed"]
-    # Keep one anchor per consecutive repeat of the same state (the last one: the cell rests there).
-    kept: list[dict[str, Any]] = []
+    # Consecutive anchors of the same state form a group (a cell fully charged, partly used, fully
+    # charged again). A capacity is the net charge between the *nearest* anchors of opposite states:
+    # the last of one group and the first of the next.
+    groups: list[list[dict[str, Any]]] = []
     for anchor in anchors:
-        if kept and kept[-1]["soc"] == anchor["soc"]:
-            kept[-1] = anchor
+        if groups and groups[-1][0]["soc"] == anchor["soc"]:
+            groups[-1].append(anchor)
         else:
-            kept.append(anchor)
+            groups.append([anchor])
+    kept = [a for group in groups for a in group]
     intervals = []
-    for a, b in pairwise(kept):
+    for earlier, later in pairwise(groups):
+        a, b = earlier[-1], later[0]
         dq = float(q[b["index"]] - q[a["index"]])
         intervals.append(
             {
@@ -227,6 +248,20 @@ def soc_basis(
             }
         )
     intervals = [x for x in intervals if x["sign_consistent"] and x["capacity_ah"] > 0]
+    discharge_caps = [x["capacity_ah"] for x in intervals if x["direction"] == "discharge"]
+    charge_caps = [x["capacity_ah"] for x in intervals if x["direction"] == "charge"]
+    if discharge_caps:
+        reference = float(np.median(discharge_caps))
+        reference_basis = "median measured discharge capacity (100 % to 0 %)"
+    elif charge_caps:
+        reference = float(np.median(charge_caps))
+        reference_basis = "median measured charge capacity (0 % to 100 %)"
+    elif nominal_capacity_ah:
+        reference = float(nominal_capacity_ah)
+        reference_basis = "nominal capacity supplied by the caller"
+    else:
+        reference = float(largest) if largest > 0 else None
+        reference_basis = "largest single run in the file (no anchor, no nominal capacity)"
     n = len(q)
     soc = np.full(n, np.nan)
     status = "not_available"
@@ -241,6 +276,14 @@ def soc_basis(
             soc[lo : hi + 1] = iv["from_soc"] + (q[lo : hi + 1] - q[lo]) / span * (
                 iv["to_soc"] - iv["from_soc"]
             )
+        # Inside a group the cell is used between two full charges (or two full discharges): count the
+        # charge with the measured capacity and let the next anchor reset the state.
+        for group in groups:
+            lo, hi = group[0]["index"], group[-1]["index"]
+            if hi > lo and reference:
+                soc[lo : hi + 1] = np.clip(
+                    group[0]["soc"] + (q[lo : hi + 1] - q[lo]) / reference, 0.0, 1.0
+                )
         first, last = intervals[0], intervals[-1]
         slope_first = (first["to_soc"] - first["from_soc"]) / (
             q[first["end_index"]] - q[first["start_index"]]
@@ -248,34 +291,18 @@ def soc_basis(
         slope_last = (last["to_soc"] - last["from_soc"]) / (
             q[last["end_index"]] - q[last["start_index"]]
         )
-        i0, i1 = first["start_index"], last["end_index"]
-        soc[:i0] = first["from_soc"] + (q[:i0] - q[i0]) * slope_first
-        soc[i1 + 1 :] = last["to_soc"] + (q[i1 + 1 :] - q[i1]) * slope_last
+        i0, i1 = kept[0]["index"], kept[-1]["index"]
+        soc[:i0] = kept[0]["soc"] + (q[:i0] - q[i0]) * slope_first
+        soc[i1 + 1 :] = kept[-1]["soc"] + (q[i1 + 1 :] - q[i1]) * slope_last
     elif kept and nominal_capacity_ah:
         status = "single_anchor_with_nominal_capacity"
         anchor = kept[-1]
-        sign = 1.0
-        soc = anchor["soc"] + sign * (q - q[anchor["index"]]) / nominal_capacity_ah
+        soc = anchor["soc"] + (q - q[anchor["index"]]) / nominal_capacity_ah
         reasons.append("capacity_is_the_nominal_one_not_measured")
     elif not kept:
-        reasons.append("no_charge_reached_the_upper_limit_or_discharge_the_lower_limit")
+        reasons.append("no_full_charge_to_the_upper_limit_or_full_discharge_to_the_lower_limit")
     else:
         reasons.append("only_one_anchor_and_no_nominal_capacity")
-    discharge_caps = [x["capacity_ah"] for x in intervals if x["direction"] == "discharge"]
-    charge_caps = [x["capacity_ah"] for x in intervals if x["direction"] == "charge"]
-    if discharge_caps:
-        reference = float(np.median(discharge_caps))
-        reference_basis = "median measured discharge capacity (100 % to 0 %)"
-    elif charge_caps:
-        reference = float(np.median(charge_caps))
-        reference_basis = "median measured charge capacity (0 % to 100 %)"
-    elif nominal_capacity_ah:
-        reference = float(nominal_capacity_ah)
-        reference_basis = "nominal capacity supplied by the caller"
-    else:
-        big = max((r["q_abs_ah"] for r in runs), default=0.0)
-        reference = float(big) if big > 0 else None
-        reference_basis = "largest single run in the file (no anchor, no nominal capacity)"
     return {
         "status": status,
         "reasons": reasons,
@@ -412,10 +439,15 @@ def find_gitt(
     high = config.policy("gitt_step_capacity_fraction_max")
     rest_ratio = config.policy("gitt_rest_to_step_ratio_min")
     min_group = int(config.policy("gitt_min_steps"))
+    min_samples = int(config.policy("pulse_min_samples"))
     taken = [(b[0]["start"], b[-1]["end"]) for b in pulse_blocks if b]
     candidates = []
     for index, seg in enumerate(segs[:-1]):
-        if seg["phase"] not in ACTIVE or seg["has_time_gap"]:
+        if seg["phase"] not in ACTIVE or seg["has_time_gap"] or index == 0:
+            continue
+        # A titration step starts from rest and is a step in its own right: the one-sample step that a
+        # cycler logs when a discharge reaches the cutoff voltage is neither.
+        if segs[index - 1]["phase"] != "rest" or seg["samples"] < min_samples:
             continue
         if any(a <= seg["start"] < b for a, b in taken):
             continue
@@ -447,9 +479,26 @@ def find_gitt(
         config.policy("pulse_duration_relative_tolerance"),
         1.5,
     ):
-        if len(group) >= min_group:
-            out.append(sorted(group, key=lambda x: x["segment"]))
+        # The steps of one titration follow each other: nothing but rests (and one-sample records)
+        # lies between two of them. Steps of the same size that are separated by charging or
+        # discharging belong to different tests, such as a pulse repeated in each cycle.
+        ordered = sorted(group, key=lambda x: x["segment"])
+        chains: list[list[dict[str, Any]]] = []
+        for item in ordered:
+            if chains and not _active_between(segs, chains[-1][-1]["segment"], item["segment"], min_samples):
+                chains[-1].append(item)
+            else:
+                chains.append([item])
+        out.extend(chain for chain in chains if len(chain) >= min_group)
     return out
+
+
+def _active_between(segs: list[dict[str, Any]], first: int, second: int, min_samples: int) -> bool:
+    """Is there a charge or discharge of more than a few samples between two segments?"""
+
+    return any(
+        seg["phase"] in ACTIVE and seg["samples"] >= min_samples for seg in segs[first + 1 : second]
+    )
 
 
 def find_low_rate_runs(

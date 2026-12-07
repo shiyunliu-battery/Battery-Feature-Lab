@@ -22,6 +22,7 @@ _PARAMETER_KEYS = (
     "gitt_step_capacity_fraction_min", "gitt_step_capacity_fraction_max",
     "gitt_rest_to_step_ratio_min", "gitt_min_steps", "low_rate_max_c_rate",
     "low_rate_min_capacity_fraction", "voltage_limit_tolerance_v",
+    "soc_anchor_min_run_fraction", "capacity_agreement_fraction",
 )
 
 
@@ -67,7 +68,10 @@ def analyze_test_structure(
     limits = ts.voltage_limits(
         runs, config.voltage_limits_v, config.policy("voltage_limit_tolerance_v")
     )
-    basis = ts.soc_basis(signal, runs, limits, config.nominal_capacity_ah)
+    basis = ts.soc_basis(
+        signal, runs, limits, config.nominal_capacity_ah,
+        config.policy("soc_anchor_min_run_fraction"),
+    )
     c_ref = basis["reference_capacity_ah"]
     pulses = ts.find_pulses(signal, c_ref, config)
     gitt = ts.find_gitt(signal, c_ref, pulses["blocks"], config)
@@ -88,7 +92,12 @@ def analyze_test_structure(
         )
 
     # State-of-charge basis.
-    records.append(_soc_record(signal, basis, limits, common, list(basis["reasons"])))
+    records.append(
+        _soc_record(
+            signal, basis, limits, common, list(basis["reasons"]),
+            config.policy("capacity_agreement_fraction"),
+        )
+    )
     # Pulse blocks.
     for number, block in enumerate(pulses["blocks"]):
         first, last = block[0], block[-1]
@@ -218,8 +227,27 @@ def analyze_test_structure(
     return records
 
 
-def _soc_record(signal, basis, limits, common, reasons):
+def _capacity_flags(basis, agreement):
+    """Charge and discharge capacities measured between anchors should agree with each other and between
+    repeats; when they do not, the capacity (and the state of charge built on it) is a doubtful basis."""
+
+    flags = []
+    dis, chg = basis["discharge_capacities_ah"], basis["charge_capacities_ah"]
+    if dis and chg:
+        a, b = float(np.median(dis)), float(np.median(chg))
+        if abs(a - b) > agreement * max(a, b):
+            flags.append("charge_and_discharge_capacity_differ")
+    for values in (dis, chg):
+        if len(values) >= 2 and (max(values) - min(values)) > agreement * max(values):
+            flags.append("capacity_differs_between_repeats")
+            break
+    return flags
+
+
+def _soc_record(signal, basis, limits, common, reasons, agreement=0.05):
     c_ref = basis["reference_capacity_ah"]
+    capacity_flags = _capacity_flags(basis, agreement)
+    quality_flags = ([] if limits["basis"] != "not_verified" else ["cutoff_voltage_not_verified"]) + capacity_flags
     return make_record(
         record_id="operation.soc_basis",
         record_type="operation.soc_basis",
@@ -250,8 +278,8 @@ def _soc_record(signal, basis, limits, common, reasons):
         method_name="measured_full_charge_and_discharge_anchors",
         applicability_status="applicable" if basis["status"] != "not_available" else "not_computable",
         applicability_reasons=reasons,
-        quality_status="ok" if limits["basis"] != "not_verified" else "warning",
-        quality_flags=[] if limits["basis"] != "not_verified" else ["cutoff_voltage_not_verified"],
+        quality_status="warning" if quality_flags else "ok",
+        quality_flags=quality_flags,
         **common(),
     )
 

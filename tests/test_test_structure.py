@@ -70,6 +70,50 @@ def test_soc_basis_is_anchored_by_measured_full_charge_and_discharge():
     assert soc[first_pulse["start"]] == pytest.approx(1.0, abs=0.01)
 
 
+def test_a_short_charge_pulse_that_touches_the_upper_voltage_is_not_a_full_charge():
+    _, runs, _, basis = structure(syn.top_pulse_file())
+    pulse = next(r for r in runs if r["phase"] == "charge" and r["q_abs_ah"] < 0.1 and r["v_end"] > 4.18)
+    assert all(a["index"] != pulse["end"] - 1 for a in basis["anchors"])
+    assert basis["capacity_discharge_ah"] == pytest.approx(2.0, rel=3e-3)
+
+
+def test_capacity_is_measured_between_the_nearest_anchors_of_opposite_states():
+    # The cell is used between two full charges and the use is not logged: only the charge from the
+    # empty cell to the first full charge measures the capacity (up to the second one it is 3.2 Ah).
+    _, _, _, basis = structure(syn.repeated_full_charge_file(log_use=False))
+    # (within one 10 s sample of the synthetic recorder: 0.14 %)
+    assert basis["capacity_charge_ah"] == pytest.approx(2.0, rel=3e-3)
+    assert basis["capacity_discharge_ah"] == pytest.approx(2.0, rel=3e-3)
+    assert [a["soc"] for a in basis["anchors"]] == [0.0, 1.0, 1.0, 0.0]
+
+
+def test_state_of_charge_between_two_full_charges_counts_the_logged_use():
+    _, _, _, basis = structure(syn.repeated_full_charge_file(log_use=True))
+    first_full, second_full = [a["index"] for a in basis["anchors"] if a["soc"] == 1.0]
+    assert second_full > first_full
+    low = float(np.nanmin(basis["soc"][first_full : second_full + 1]))
+    assert low == pytest.approx(0.4, abs=0.02)
+    assert basis["soc"][second_full] == pytest.approx(1.0, abs=0.01)
+
+
+def test_charge_and_discharge_capacities_that_disagree_are_flagged():
+    import polars as pl
+
+    from battery_feature_lab.analysis.test_records import analyze_test_structure
+
+    frame = syn.hppc_file(soc_levels=1)
+    frame = frame.with_columns(
+        pl.when(pl.col("current_a") < 0).then(pl.col("current_a") * 1.2).otherwise(pl.col("current_a")).alias("current_a")
+    )
+    config = AnalysisConfig(rest_current_threshold_a=1e-3, voltage_limits_v=(3.0, 4.2), ecm_fit="off")
+    record = next(r for r in analyze_test_structure(frame, config, cell_id="x") if r["record_type"] == "operation.soc_basis")
+    assert "charge_and_discharge_capacity_differ" in record["quality"]["flags"]
+    assert record["quality"]["status"] == "warning"
+    clean = syn.hppc_file(soc_levels=1)
+    record = next(r for r in analyze_test_structure(clean, config, cell_id="x") if r["record_type"] == "operation.soc_basis")
+    assert record["quality"]["flags"] == []
+
+
 def test_a_run_that_does_not_reach_the_cell_cutoff_is_not_an_anchor():
     config = AnalysisConfig(rest_current_threshold_a=1e-3, voltage_limits_v=(2.5, 4.5))
     _, _, _, basis = structure(syn.hppc_file(soc_levels=1), config)
@@ -91,6 +135,12 @@ def test_gitt_is_found_and_its_steps_are_not_pulses():
     groups = ts.find_gitt(signal, basis["reference_capacity_ah"], pulses["blocks"], CONFIG)
     assert pulses["accepted"] == []
     assert len(groups) == 1 and len(groups[0]) == 8
+
+
+def test_equal_steps_separated_by_charging_are_not_one_titration():
+    signal, _, _, basis = structure(syn.repeated_step_file())
+    pulses = ts.find_pulses(signal, basis["reference_capacity_ah"], CONFIG)
+    assert ts.find_gitt(signal, basis["reference_capacity_ah"], pulses["blocks"], CONFIG) == []
 
 
 def test_low_rate_runs_are_found_and_both_branches_are_averaged():

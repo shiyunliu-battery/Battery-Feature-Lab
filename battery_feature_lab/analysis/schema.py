@@ -99,6 +99,8 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "low_rate_max_c_rate": 0.1,
     "low_rate_min_capacity_fraction": 0.8,
     "voltage_limit_tolerance_v": 0.02,
+    "soc_anchor_min_run_fraction": 0.5,
+    "capacity_agreement_fraction": 0.05,
     # Equivalent-circuit fits (PyBOP).
     "ecm_max_fits": 40.0,
     "ecm_start_count": 3.0,

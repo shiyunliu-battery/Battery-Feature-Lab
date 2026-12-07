@@ -8,7 +8,11 @@
 - State of charge from measured capacity: `operation.soc_basis` anchors 100 % at a charge that reaches the
   cell's upper cutoff and 0 % at a discharge that reaches the lower one, charge and discharge capacities
   separately. Limits come from `voltage_limits_v` (`--voltage-limits-v`) or are inferred only where large runs
-  end at the same voltage; otherwise `not verified`.
+  end at the same voltage; otherwise `not verified`. Only large runs (`soc_anchor_min_run_fraction`, 0.5 of the
+  nominal or largest run) anchor; capacities are measured between the nearest opposite anchors; the last sample
+  of a run is not held across a slower-sampled rest; charge and discharge capacities that differ by more than
+  5 % (`capacity_agreement_fraction`) are flagged. GITT steps must start from rest, have at least 3 samples and
+  follow each other.
 - Open-circuit voltage sources kept apart (`response.ocv_source`: `gitt`, `low_rate`, `pulse_rest`;
   `ocv_source` / `--ocv-source` picks one).
 - First- and second-order equivalent-circuit fits of each pulse with PyBOP (`response.ecm_fit`,

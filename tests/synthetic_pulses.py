@@ -26,12 +26,13 @@ class Recorder:
     def ocv(self, soc):
         return self.truth["ocv0"] + self.truth["ocv_slope"] * soc
 
-    def step(self, duration, current, dt):
+    def step(self, duration, current, dt, log=True):
         tr = self.truth
         n = max(round(duration / dt), 1)
         for _ in range(n):
             v = self.ocv(self.soc) + current * tr["r0"] + float(np.sum(self.v_rc))
-            self.rows.append((self.t, current, v))
+            if log:
+                self.rows.append((self.t, current, v))
             for k in range(2):
                 a = np.exp(-dt / tr["tau"][k])
                 self.v_rc[k] = self.v_rc[k] * a + current * tr["r"][k] * (1 - a)
@@ -127,4 +128,52 @@ def low_rate_file():
         rec.charge_to_full(0.1, dt=30.0)
         rec.step(1800, 0.0, 10.0)
         rec.discharge_to_empty(0.1, dt=30.0)
+    return rec.frame()
+
+
+def top_pulse_file():
+    """Full charge, discharge, charge, then 3 % of the capacity out and a 10 s charge pulse that ends
+    at the upper voltage (as an HPPC charge pulse does near 100 %), then a full discharge."""
+
+    rec = Recorder()
+    _base(rec)
+    rec.step(0.03 * 2.0 * 3600, -1.0, 10.0)
+    rec.step(600, 0.0, 10.0)
+    rec.step(10, 4.0, 0.5)
+    rec.step(600, 0.0, 10.0)
+    rec.discharge_to_empty(1.0)
+    return rec.frame()
+
+
+def repeated_full_charge_file(log_use=True):
+    """Empty, full charge, 60 % used (not logged when ``log_use`` is false) and charged again (always
+    logged), then a full discharge: two full charges in a row with the cell used in between."""
+
+    rec = Recorder(soc0=1.0)
+    rec.step(600, 0.0, 10.0)
+    rec.discharge_to_empty(1.0)
+    rec.step(1800, 0.0, 10.0)
+    rec.charge_to_full(1.0)
+    rec.step(1800, 0.0, 10.0)
+    rec.step(0.6 * 2.0 * 3600, -1.0, 10.0, log=log_use)
+    rec.step(600, 0.0, 10.0, log=log_use)
+    rec.charge_to_full(1.0)
+    rec.step(1800, 0.0, 10.0)
+    rec.discharge_to_empty(1.0)
+    return rec.frame()
+
+
+def repeated_step_file(repeats=5):
+    """The same 15 min discharge step and rest in each cycle, with a full discharge and charge in
+    between: steps of the size of a titration step that are not consecutive."""
+
+    rec = Recorder()
+    _base(rec)
+    for _ in range(repeats):
+        rec.step(900, -1.0, 10.0)
+        rec.step(1800, 0.0, 10.0)
+        rec.discharge_to_empty(1.0)
+        rec.step(1800, 0.0, 10.0)
+        rec.charge_to_full(1.0)
+        rec.step(1800, 0.0, 10.0)
     return rec.frame()

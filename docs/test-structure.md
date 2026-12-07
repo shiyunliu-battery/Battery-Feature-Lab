@@ -22,16 +22,32 @@ Pulses are grouped into blocks; a block ends where more than 30 % of the capacit
 currents, rests, state-of-charge levels (5 % bins), and where it sits: cycle index, cumulative throughput and
 equivalent full cycles at its start.
 
-GITT (`operation.gitt`) is a run of at least 5 regular steps that each move 0.5–25 % of the capacity, each followed by a
-rest at least half as long, outside the pulse blocks. A low-rate run (`operation.low_rate_run`) holds at least
-80 % of the capacity at C/10 or less.
+GITT (`operation.gitt`) is a run of at least 5 regular steps of equal duration that each start from rest, have at
+least 3 samples, move 0.5–25 % of the capacity, and are each followed by a rest at least half as long, outside the
+pulse blocks. The steps follow each other: no charge or discharge of more than a few samples lies between two of them.
+Steps of the same size that are separated by charging or discharging (a pulse repeated in every cycle, or the
+one-sample step a cycler logs when a discharge reaches its cutoff) are not a titration. A low-rate run
+(`operation.low_rate_run`) holds at least 80 % of the capacity at C/10 or less.
 
 ## State of charge
 
-The basis is measured, not assumed. A charge that ends at the cell's upper cutoff voltage sets 100 %; a discharge that
-ends at its lower cutoff sets 0 %; between anchors the state of charge follows the cumulative charge. Capacities
-are the net charge between opposite anchors, charge and discharge separately; the reference capacity is the median
-measured discharge capacity (else charge, else the nominal capacity, else the largest run).
+The basis is measured, not assumed. A *large* charge (at least half the nominal capacity, or half the largest run
+when none is given) that ends at the cell's upper cutoff voltage sets 100 %; a large discharge that ends at its lower
+cutoff sets 0 %. A 10 s charge pulse that touches the upper voltage at high state of charge is not a full charge.
+Between anchors the state of charge follows the cumulative charge. Capacities are the net charge between the
+*nearest* anchors of opposite states (the last of one state, the first of the next), charge and discharge
+separately: where a cell is fully charged, partly used and fully charged again, only the charge from the empty cell
+to the first full charge measures the capacity, and the use in between is counted with the measured capacity until the
+next anchor resets the state. The reference capacity is the median measured discharge capacity (else charge, else the
+nominal capacity, else the largest run).
+
+The current of the last sample of a charge or discharge run is held for the usual sample interval of that run, not
+across the gap to the next sample. Rests are often logged more slowly than steps (60 s against 10 s), and holding a 1.5 A
+step current across such a gap adds 25 mAh to every step (0.5 Ah over a 19-level ladder).
+
+`operation.soc_basis` carries the quality flags `charge_and_discharge_capacity_differ` and
+`capacity_differs_between_repeats` when the measured capacities differ by more than 5 % (`capacity_agreement_fraction`);
+the capacity and the state of charge built on it are then a doubtful basis, and the record says so.
 
 Whether an end voltage is the cell's cutoff is decided from the limits given (`voltage_limits_v`, or
 `--voltage-limits-v LOWER UPPER`) with a tolerance of 0.02 V. Without limits they are inferred only when at least two
