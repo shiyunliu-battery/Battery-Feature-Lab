@@ -254,5 +254,7 @@ def test_ecm_only_adds_current_knots_and_thins_around_meaningful_edges():
     assert window is not None
     assert len(window["t"]) == len(window["v"]) == 500
     assert len(window["drive_t"]) > len(window["t"])
+    assert len(window["solver_stops"]) == 4
+    assert np.all(np.isin(window["solver_stops"], window["t"]))
     assert np.all(np.diff(window["drive_t"]) > 0)
     assert np.all(np.isin(window["v"], voltage))

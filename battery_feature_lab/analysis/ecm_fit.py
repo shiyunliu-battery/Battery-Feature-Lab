@@ -124,6 +124,7 @@ def _unit_window(signal: dict[str, Any], unit: dict[str, Any], post_cap_s: float
     order = np.argsort(drive_t)
     return {
         "t": tw[selected] - tw[0], "v": vw[selected],
+        "solver_stops": tw[np.union1d(edges, [0, tw.size - 1])] - tw[0],
         "drive_t": drive_t[order] - tw[0], "drive_i": drive_i[order],
         "sample_interval_s": float(np.median(np.diff(tw))),
         "start": start, "end": end,
@@ -210,7 +211,11 @@ def _fit_once(
         window["drive_t"], -window["drive_i"], pybamm.t, interpolator="linear"
     )
     dataset = pybop.Dataset({"Time [s]": window["t"], "Voltage [V]": window["v"]})
-    simulator = pybop.pybamm.Simulator(model, parameter_values=pv, protocol=window["t"])
+    # Stop the solver at current edges and interpolate its output at observations.
+    # Making every voltage observation a solver stop is much slower on raw data.
+    simulator = pybop.pybamm.Simulator(
+        model, parameter_values=pv, protocol=(window["solver_stops"], window["t"])
+    )
     problem = pybop.Problem(simulator, pybop.RootMeanSquaredError(dataset))
     optimiser = pybop.SciPyMinimize(
         problem, pybop.SciPyMinimizeOptions(method="Nelder-Mead", maxiter=4000)
