@@ -139,6 +139,77 @@ def test_noisy_data_give_honest_uncertainties():
                 assert abs(value(record, name) - truth) <= 4.0 * se[name] * value(record, name), (record["record_id"], name)
 
 
+def _edit_pulses(frame, edit):
+    """Copy of ``frame`` with ``edit(voltage, start, end)`` applied to every discharge pulse (rows [start, end))."""
+
+    import numpy as np
+
+    voltage = frame["voltage_v"].to_numpy().copy()
+    current = frame["current_a"].to_numpy()
+    active = (current < -1e-3).astype(int)
+    starts = np.flatnonzero(np.diff(active, prepend=0) == 1)
+    ends = np.flatnonzero(np.diff(active, append=0) == -1) + 1
+    # The long discharge to empty in the preparation is not a pulse: keep only short runs.
+    for start, end in zip(starts, ends):
+        if end - start < 200:
+            edit(voltage, start, end)
+    import polars as pl
+
+    return frame.with_columns(pl.Series("voltage_v", voltage))
+
+
+def test_a_first_sample_with_a_part_way_voltage_is_not_the_first_valid_sample():
+    """Some cyclers log the first sample of a step with the new current and a voltage still part-way: the step to
+    it is not the ohmic step. The next sample, 0.5 s later here, is the first valid one."""
+
+    frame = syn.pulse_file([10.0] * 3, rest_s=1500.0)
+
+    def part_way(voltage, start, end):
+        voltage[start] = voltage[start - 1] + 0.4 * (voltage[start + 1] - voltage[start - 1])
+
+    records = analyse(_edit_pulses(frame, part_way), mode="closed_form")
+    second = fits(records, 2)
+    assert len(second) == 3
+    for record in second:
+        assert record["attributes"]["first_valid_latency_s"] == pytest.approx(0.5)
+        assert record["attributes"]["provided"], record["attributes"]["not_provided_reasons"]
+        assert value(record, "r0") == pytest.approx(TRUTH["r0"], rel=0.02)
+        # The uncorrected step at the first valid sample includes what the branches charged in 0.5 s.
+        assert record["attributes"]["r0_first_valid_uncorrected_ohm"] > value(record, "r0")
+
+
+def test_the_pulse_end_check_is_recorded_and_small_where_the_circuit_is_exact(long_rest_records):
+    for record in fits(long_rest_records):
+        # Two branches in the data: the second order is exact up to the open-circuit voltage change in the
+        # last half sample interval (0.3 mV here, which the check does not model), the first order an
+        # effective branch that is close.
+        limit = 0.02 if record["attributes"]["order"] == 2 else 0.05
+        assert record["attributes"]["pulse_end_error_fraction"] < limit
+        assert abs(record["attributes"]["pulse_end_observed_mv"]) > 10.0
+        if record["attributes"]["order"] == 2:
+            assert abs(record["attributes"]["pulse_end_error_mv"]) < 0.6
+
+
+def test_parameters_that_do_not_reproduce_the_pulse_are_refused_and_store_no_value():
+    """A deviation at the end of the pulse that the relaxation does not show (here 30 mV in the last 3 samples
+    of every pulse, about half of its overpotential) is in the pulse but in no parameter: not provided."""
+
+    frame = syn.pulse_file([10.0] * 3, rest_s=1500.0)
+
+    def bump(voltage, start, end):
+        voltage[end - 3 : end] -= 0.03
+
+    records = analyse(_edit_pulses(frame, bump), mode="closed_form")
+    found = fits(records)
+    assert found
+    for record in found:
+        assert not record["attributes"]["provided"]
+        assert "pulse_end_not_reproduced" in record["attributes"]["not_provided_reasons"]
+        assert record["attributes"]["pulse_end_error_fraction"] > 0.1
+        for name in PARAMETERS[record["attributes"]["order"]]:
+            assert record["metrics"][name]["value"] is None
+
+
 @pytest.fixture(scope="module")
 def short_rest_records():
     return analyse(syn.pulse_file([10.0, 10.0, 10.0], rest_s=120.0), mode="closed_form")

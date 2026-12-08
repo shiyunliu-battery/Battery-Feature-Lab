@@ -8,7 +8,9 @@ Two methods, in this order:
 1. ``relaxation_closed_form`` (the main method; needs neither PyBOP nor a random start). For a unit of
    one pulse that follows a rest, the ohmic resistance is the voltage step at the first sample of the
    pulse whose current has reached its plateau (about 0.1 s on most cyclers; the latency is recorded)
-   over the current, less what the branches charged within that latency. Each branch is read from the
+   over the current, less what the branches charged within that latency (some cyclers log the first sample of a
+   step with the new current but a voltage part-way, so the voltage after it must not move by more than a
+   fraction of the step so far). Each branch is read from the
    relaxation after the pulse, ``v(s) = v_inf + sum_k b_k exp(-s / tau_k)`` with
    ``b_k = I R_k (1 - exp(-T / tau_k))`` for a pulse of duration ``T`` and current ``I``, by variable
    projection (the linear terms solved exactly on a grid of time constants, then refined).
@@ -30,7 +32,10 @@ Policy (all in ``DEFAULT_ANALYSIS_POLICY``, all awaiting domain review):
   residual, and, for the closed form, the relative standard errors of the branch parameters are
   below a set fraction (for PyBOP, the starts that fit equally well agree within a factor);
 * the ohmic resistance is determined when the first-sample latency is a small fraction of the
-  fastest time constant;
+  fastest time constant; the first valid sample is on the current plateau and past the voltage jump;
+* for the closed form, the circuit must also reproduce the pulse it was read from: the voltage at the end
+  of the pulse, within a set fraction of its overpotential (a process faster than the first rest sample
+  is in the pulse but in neither R0 nor the relaxation);
 * an order is provided only if all of its parameters are determined, the fit is good, and (for the
   second order) the residual is lower than the first order's by a set fraction.
 """
@@ -185,7 +190,11 @@ MAX_RELAXATION_POINTS = 2000
 
 
 def closed_form_inputs(
-    signal: dict[str, Any], unit: dict[str, Any], post_cap_s: float, plateau_tolerance: float
+    signal: dict[str, Any],
+    unit: dict[str, Any],
+    post_cap_s: float,
+    plateau_tolerance: float,
+    settle_fraction: float,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """The first valid sample and the relaxation of a one-pulse unit, or why the closed form cannot be used."""
 
@@ -224,15 +233,27 @@ def closed_form_inputs(
         tail = np.linspace(200, s.size - 1, MAX_RELAXATION_POINTS - 200).round().astype(int)
         pick = np.unique(np.r_[head, tail])
         s, y = s[pick], y[pick]
-    first = None
+    first = last = None
+    v_pre = float(v[start - 1])
     if on_plateau.size:
-        j = int(on_plateau[0])
-        first = {"index": j, "latency_s": float(t[j] - t[start]), "v": float(v[j])}
+        # The first valid sample is on the plateau and past the jump: some cyclers log the first sample of a
+        # step with the new current but a voltage still part-way (a Neware pack: 1.1 V of a 2.7 V step), so
+        # the voltage that follows it must not move by more than a fraction of the step so far.
+        for j in (int(x) for x in on_plateau):
+            if j + 1 >= end:
+                break
+            step = abs(float(v[j]) - v_pre)
+            if np.isfinite(step) and step > 0 and abs(float(v[j + 1]) - float(v[j])) <= settle_fraction * step:
+                first = {"index": j, "latency_s": float(t[j] - t[start]), "v": float(v[j])}
+                break
+        k = int(on_plateau[-1])
+        last = {"index": k, "elapsed_s": float(t[k] - t[start]), "v": float(v[k])}
     return {
         "plateau_a": plateau,
         "duration_s": float(pulse["duration_s"]),
-        "v_pre": float(v[start - 1]),
+        "v_pre": v_pre,
         "first_valid": first,
+        "last_on_plateau": last,
         "dt_pulse_s": dt_pulse,
         "s": s,
         "y": y,
@@ -387,7 +408,7 @@ def fit_closed_form(
     r0 = raw = latency = None
     if first is None:
         status["R0"] = "not_determined"
-        reasons["R0"].append("no_sample_on_the_current_plateau")
+        reasons["R0"].append("no_settled_sample_on_the_current_plateau")
     else:
         latency = first["latency_s"]
         raw = (first["v"] - data["v_pre"]) / plateau
@@ -403,11 +424,29 @@ def fit_closed_form(
         if (latency + data["dt_pulse_s"]) > config.policy("ecm_r0_latency_to_tau_max") * fastest:
             status["R0"] = "not_determined"
             reasons["R0"].append("first_sample_latency_not_small_against_tau")
+    # Does the circuit reproduce the pulse it was read from? At the last sample on the plateau the
+    # measured voltage is the relaxed voltage plus the overpotential of the ohmic step and the branches.
+    # A process faster than the first rest sample (a few tenths of a second) is in the pulse but in
+    # neither R0 nor the relaxation, so this is where it shows.
+    end_error = end_fraction = end_observed = None
+    last_sample = data["last_on_plateau"]
+    if r0 is not None and np.isfinite(r0) and last_sample is not None:
+        v_inf = float(x[0])
+        predicted = r0 * plateau + sum(
+            (b / (1.0 - np.exp(-duration / tau))) * (1.0 - np.exp(-last_sample["elapsed_s"] / tau))
+            for b, tau in ((float(x[1 + 2 * k]), float(x[2 + 2 * k])) for k in range(n_rc))
+        )
+        end_observed = float(last_sample["v"] - v_inf)
+        end_error = float(end_observed - predicted)
+        end_fraction = float(abs(end_error) / max(abs(end_observed), 1e-12))
     return {
         "method": CLOSED_FORM,
         "n_rc": n_rc,
         "failed": False,
         "rmse_v": rmse,
+        "pulse_end_observed_v": end_observed,
+        "pulse_end_error_v": end_error,
+        "pulse_end_error_fraction": end_fraction,
         "r0": r0,
         "r0_first_valid_raw": raw,
         "first_valid_latency_s": latency,
@@ -735,7 +774,8 @@ def analyze_ecm(
         not_provided: list[str] = []
         if mode in ("auto", "closed_form"):
             data, why = closed_form_inputs(
-                signal, unit, 600.0, config.policy("ecm_plateau_tolerance")
+                signal, unit, 600.0, config.policy("ecm_plateau_tolerance"),
+                config.policy("ecm_first_sample_settle_fraction"),
             )
             if data is None:
                 if mode == "closed_form":
@@ -859,6 +899,10 @@ def _temperature_c(signal: dict[str, Any], index: int) -> float:
     return 25.0  # the thermal sub-model is switched off: resistance is taken as temperature-independent
 
 
+def _mv(value: float | None) -> float | None:
+    return None if value is None else float(value) * 1e3
+
+
 _CLOSED_FORM_LIMITS = [
     (
         "The branches are read from the relaxation after one pulse that starts from a relaxed state: a "
@@ -883,7 +927,8 @@ _PYBOP_LIMITS = [
     ),
 ]
 _CLOSED_FORM_POLICY = (
-    "ecm_max_fits", "ecm_plateau_tolerance", "ecm_bound_margin_fraction",
+    "ecm_max_fits", "ecm_plateau_tolerance", "ecm_first_sample_settle_fraction",
+    "ecm_pulse_end_error_max", "ecm_bound_margin_fraction",
     "ecm_min_rest_to_tau_ratio", "ecm_min_window_to_tau_ratio", "ecm_min_branch_to_noise_ratio",
     "ecm_closed_form_max_relative_se", "ecm_r0_latency_to_tau_max",
     "ecm_second_order_rmse_gain_min", "ecm_relative_rmse_max",
@@ -947,6 +992,9 @@ def _record(
                         "pulse_sample_interval_s": fit["pulse_sample_interval_s"],
                         "r0_first_valid_uncorrected_ohm": fit["r0_first_valid_raw"],
                         "relative_standard_error": fit["relative_se"],
+                        "pulse_end_observed_mv": _mv(fit["pulse_end_observed_v"]),
+                        "pulse_end_error_mv": _mv(fit["pulse_end_error_v"]),
+                        "pulse_end_error_fraction": fit["pulse_end_error_fraction"],
                     }
                 )
             else:
@@ -962,6 +1010,11 @@ def _record(
                 reasons.append("ocv_slope_or_capacity_unknown")
             if fit["rmse_v"] / delta_v > config.policy("ecm_relative_rmse_max"):
                 reasons.append("poor_fit")
+            end_fraction = fit.get("pulse_end_error_fraction")
+            if closed_form and end_fraction is not None and end_fraction > config.policy(
+                "ecm_pulse_end_error_max"
+            ):
+                reasons.append("pulse_end_not_reproduced")
             if order == 2:
                 one = fits[1]
                 if one.get("failed") is False and fit["rmse_v"] > (

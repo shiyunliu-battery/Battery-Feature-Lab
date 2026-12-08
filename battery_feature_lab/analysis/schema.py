@@ -96,6 +96,8 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     # (main method), and PyBOP (alternative; the ``ecm_start_*`` keys apply to it only).
     "ecm_max_fits": 40.0,
     "ecm_plateau_tolerance": 0.05,
+    "ecm_first_sample_settle_fraction": 0.25,
+    "ecm_pulse_end_error_max": 0.1,
     "ecm_closed_form_max_relative_se": 0.25,
     "ecm_r0_latency_to_tau_max": 0.1,
     "ecm_start_count": 3.0,

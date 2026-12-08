@@ -17,8 +17,9 @@
   `ocv_source` / `--ocv-source` picks one).
 - First- and second-order equivalent-circuit parameters of each pulse (`response.ecm_fit`, `response.ecm_summary`),
   parameters only, no model. Main method `relaxation_closed_form` (no extra needed): `R0` from the first sample on the
-  current plateau (latency recorded) and the branches from the relaxation after the pulse, by variable projection with
-  standard errors from the fit's covariance. PyBOP (optional `ecm` extra) is the alternative, used only for a chain of
+  current plateau and past the voltage jump (latency recorded) and the branches from the relaxation after the pulse,
+  by variable projection with standard errors from the fit's covariance; an order is also refused when its
+  parameters do not reproduce the voltage at the end of the pulse (`pulse_end_not_reproduced`). PyBOP (optional `ecm` extra) is the alternative, used only for a chain of
   pulses, a window with too few samples or a numerical failure of the closed form; each record carries `method` and
   `fallback_reason`. `ecm_fit` / `--ecm-fit` is `auto`, `closed_form`, `pybop` or `off`. An order is provided only
   when every parameter is determined; otherwise it has no stored value and carries its reasons.
@@ -38,8 +39,9 @@
   the ECM `R0` of the first valid sample (`bfl.analysis-policy/0.5`), reported as a parameter of the circuit with its
   latency and with the branches' charge in that time taken off. Evidence from earlier versions keeps its records; they
   are not migrated.
-- `bfl.analysis-policy/0.5`: new keys `ecm_plateau_tolerance` (0.05), `ecm_closed_form_max_relative_se` (0.25) and
-  `ecm_r0_latency_to_tau_max` (0.1); `ecm_start_count` and `ecm_start_agreement_factor` apply to PyBOP only.
+- `bfl.analysis-policy/0.5`: new keys `ecm_plateau_tolerance` (0.05), `ecm_first_sample_settle_fraction` (0.25),
+  `ecm_pulse_end_error_max` (0.1), `ecm_closed_form_max_relative_se` (0.25) and `ecm_r0_latency_to_tau_max` (0.1);
+  `ecm_start_count` and `ecm_start_agreement_factor` apply to PyBOP only.
 
 ## 0.11.2 — 2026-12-07
 

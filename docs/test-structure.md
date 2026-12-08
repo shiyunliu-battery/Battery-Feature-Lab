@@ -71,16 +71,25 @@ that is not the main one, its `fallback_reason`.
 
 **Main method, `relaxation_closed_form`** (no PyBOP, no random start), for a unit of one pulse that follows a rest:
 
-- `R0` is the voltage step at the first sample whose current is on the plateau (within 5 %, `ecm_plateau_tolerance`),
-  from the last rest sample, over the plateau current, less what the fitted branches charged by then. The latency of
-  that sample after the pulse began is recorded (`first_valid_latency_s`; 0 on most cyclers, which log about 0.1 s after
-  the step). `R0` is a short-time value of the pulse as measured, taken from a terminal voltage change over a current
-  change, and is reported as an ECM parameter, not as a resistance of the cell.
+- `R0` is the voltage step at the first valid sample, from the last rest sample, over the plateau current, less what the
+  fitted branches charged by then. The first valid sample has its current on the plateau (within 5 %,
+  `ecm_plateau_tolerance`) and is past the voltage jump: the voltage that follows it moves by at most 25 % of the step so
+  far (`ecm_first_sample_settle_fraction`). Some cyclers log the first sample of a step with the new current and a voltage
+  still part-way (a Neware pack: 1.1 V of a 2.7 V step), which would give 5 mohm for a 13 mohm cell. The latency of the
+  sample after the pulse began is recorded (`first_valid_latency_s`; 0 on cyclers whose first sample is already past the
+  jump, 0.1 s on the pack). `R0` is a short-time value of the pulse as measured, taken from a terminal voltage change over
+  a current change, and is reported as an ECM parameter, not as a resistance of the cell.
 - Each branch is read from the relaxation after the pulse: `v(s) = v_inf + sum_k b_k exp(-s / tau_k)` with
   `b_k = I R_k (1 - exp(-T / tau_k))` for a pulse of duration `T` and current `I`, so `R_k = b_k / (I (1 - exp(-T / tau_k)))`
   and `C_k = tau_k / R_k`. The linear terms are solved exactly on a grid of time constants and the result is refined by
   least squares; the standard errors come from the covariance of that fit. The open-circuit voltage is constant in the
   rest, so no OCV slope and no capacity are needed.
+- The parameters must also reproduce the pulse they were read from: at the last sample on the plateau, the measured
+  voltage less the relaxed voltage must equal `I R0 + sum_k I R_k (1 - exp(-t / tau_k))` within 10 %
+  (`ecm_pulse_end_error_max`; recorded as `pulse_end_error_fraction`, `pulse_end_error_mv`, `pulse_end_observed_mv`).
+  A process faster than the first rest sample (0.44 s on a cycler that logs rests every 0.5 s) is in the pulse but in
+  neither `R0` nor the relaxation; this is where it shows. Otherwise the order is `not_provided` with
+  `pulse_end_not_reproduced`.
 
 **Alternative, `pybop_thevenin`**, only where the closed form cannot be applied: a chain of pulses (the second does not
 start from rest; `fallback_reason: multi_pulse_unit`), a window with too few finite samples, or a numerical failure of
@@ -95,8 +104,8 @@ for a second opinion.
 An order is provided only when every parameter is determined: no value is at its bound; the rest before the pulse is at
 least 3 time constants and the relaxation window at least 2; the branch exceeds 3 times the voltage noise; the relative
 RMSE is at most 0.1; for the closed form, the relative standard errors are at most 0.25
-(`ecm_closed_form_max_relative_se`) and the first-sample latency plus one sample interval is at most 0.1 of the fastest
-time constant (`ecm_r0_latency_to_tau_max`); for PyBOP, the three starts agree; and, for the second order, the RMSE is
+(`ecm_closed_form_max_relative_se`), the pulse-end check passes and the first-sample latency plus one sample interval is
+at most 0.1 of the fastest time constant (`ecm_r0_latency_to_tau_max`); for PyBOP, the three starts agree; and, for the second order, the RMSE is
 at least 15 % below the first order's. An order that fails gets `not_computable` metrics, no stored value, and
 `not_provided_reasons` (for example `branch1:at_parameter_bound`, `branch2:rest_before_shorter_than_3_tau`,
 `R0:first_sample_latency_not_small_against_tau`, `no_gain_over_first_order`). The per-file `response.ecm_summary` counts
