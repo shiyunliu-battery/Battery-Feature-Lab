@@ -29,9 +29,9 @@ PARAMETERS = {1: ("r0", "r1", "tau1"), 2: ("r0", "r1", "tau1", "r2", "tau2")}
 
 @pytest.fixture(scope="module")
 def records():
-    """One 10 s pulse after a long rest, then two pulses that follow only 40 s of rest (about 2 tau)."""
+    """Three independent OCV points and both long and short pre-pulse rests."""
 
-    frame = syn.hppc_file(pulse_s=10.0, rest_between_s=40.0, soc_levels=2, dt_pulse=0.5)
+    frame = syn.hppc_file(pulse_s=10.0, rest_between_s=40.0, soc_levels=3, dt_pulse=0.5)
     return analyze_test_structure(frame, CONFIG, cell_id="synthetic")
 
 
@@ -49,7 +49,10 @@ def test_every_unit_reports_both_orders(records):
 
 def test_first_order_recovers_the_ohmic_resistance_after_a_long_rest(records):
     first = [r for r in fits(records).values() if r["attributes"]["order"] == 1 and r["attributes"]["provided"]]
-    assert first, "no first-order fit was provided on the pulse that followed a one-hour rest"
+    assert first, [
+        (r["record_id"], r["attributes"]["not_provided_reasons"])
+        for r in fits(records).values() if r["attributes"]["order"] == 1
+    ]
     r0 = first[0]["metrics"]["r0"]
     assert r0["status"] == "ok"
     assert r0["value"] == pytest.approx(syn.TRUTH["r0"], rel=0.05)

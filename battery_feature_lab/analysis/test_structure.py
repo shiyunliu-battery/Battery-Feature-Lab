@@ -698,6 +698,6 @@ def ocv_slope_v_per_soc(source: dict[str, Any] | None, soc: float, half_width: f
         order = np.argsort(np.abs(s - soc))[:3]
         near = np.zeros_like(near)
         near[order] = True
-    if near.sum() < 3 or np.ptp(s[near]) <= 0 or not s.min() <= soc <= s.max():
+    if np.unique(s[near]).size < 3 or not s.min() <= soc <= s.max():
         return None
     return float(np.polyfit(s[near], v[near], 1)[0])
