@@ -156,10 +156,10 @@ metadata.
 - Operation labels are limited to `constant_current_like`, `constant_voltage_like`, `dynamic_current`, and
   `unmatched`. BFL does not infer a named protocol. Pulse and GITT tests are found from the data in
   `operation.pulse_block` and `operation.gitt` (no fixed pulse duration), not from a segment label.
-- Equivalent-circuit parameters (`response.ecm_fit`) come from the first valid sample of a pulse (`R0`) and the
-  relaxation after it (`R1`, `tau1`, optionally `R2`, `tau2`; closed form), with PyBOP as the alternative for a
-  chain of pulses or a numerical failure. They are parameters of the pulse as measured, not an intrinsic resistance
-  or SOH, and no stand-alone `delta-V/delta-I` resistance is reported.
+- Pulse analysis records the fixed 0.1 s DC resistance separately from the equivalent-circuit parameters
+  (`response.ecm_fit`). The default fit estimates the effective series resistance `R0` from that checkpoint and
+  the branches from the post-pulse relaxation. PyBOP is the alternative when the default fit cannot run or
+  converge. The circuit parameters apply to the sampled time range and test conditions.
 - Relaxation checkpoints are terminal-voltage recovery, not equilibrium OCV.
 - A capacity-aligned coordinate is not SOC unless an explicit reference establishes it.
 - Capacity evolution requires source or joined cycle identity, structural completeness, and a

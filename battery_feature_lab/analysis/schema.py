@@ -92,11 +92,10 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "voltage_limit_tolerance_v": 0.02,
     "soc_anchor_min_run_fraction": 0.5,
     "capacity_agreement_fraction": 0.05,
-    # Equivalent-circuit parameters: the closed form from the first valid sample and the relaxation
+    # Equivalent-circuit parameters: the 0.1 s DC resistance and post-pulse relaxation
     # (main method), and PyBOP (alternative; the ``ecm_start_*`` keys apply to it only).
     "ecm_max_fits": 40.0,
     "ecm_plateau_tolerance": 0.05,
-    "ecm_first_sample_settle_fraction": 0.25,
     "ecm_pulse_end_error_max": 0.1,
     "ecm_closed_form_max_relative_se": 0.25,
     "ecm_r0_latency_to_tau_max": 0.1,

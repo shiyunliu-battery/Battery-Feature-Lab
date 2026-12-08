@@ -9,6 +9,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import numpy as np
+import polars as pl
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import synthetic_pulses as syn
 
 from battery_feature_lab.analysis import ecm_fit
+from battery_feature_lab.analysis.pulse_dcir import pulse_checkpoint
 from battery_feature_lab.analysis.schema import (
     RESULTS_SCHEMA,
     SCHEMA_VERSION,
@@ -85,7 +88,11 @@ def test_the_method_is_recorded_and_the_fallback_is_empty(long_rest_records):
         assert record["method"]["provider"] == "BFL"
         assert record["method"]["name"] == f"relaxation_closed_form_{record['attributes']['order']}rc"
         assert "pybop" not in record["method"]["provider_version"].lower()
-        assert record["attributes"]["first_valid_latency_s"] == pytest.approx(0.0)
+        assert record["attributes"]["r0_anchor_s"] == pytest.approx(0.1)
+        checkpoint = record["attributes"]["dc_resistance_checkpoint"]
+        assert checkpoint["sample_times_s"] == pytest.approx([0.1])
+        assert checkpoint["baseline_samples"] == 11
+        assert value(record, "r_dc_0_1s") > value(record, "r0")
     summary = next(r for r in long_rest_records if r["record_type"] == "response.ecm_summary")
     assert summary["attributes"]["units_by_method"] == {"relaxation_closed_form": 3, "pybop_thevenin": 0}
     assert summary["attributes"]["fallback_reasons"] == {}
@@ -103,28 +110,36 @@ def test_pulses_of_any_length_give_the_ohmic_resistance(pulse_s):
         assert record["attributes"]["pulses"][0]["duration_s"] == pytest.approx(pulse_s, rel=0.05)
 
 
-def test_a_current_that_takes_time_to_reach_the_plateau_is_handled_by_the_latency():
-    """The first sample on the plateau is the second sample of the pulse: its latency is recorded and
-    what the branches charged by then is taken off the voltage step."""
+def test_fixed_time_resistance_uses_both_interpolations_and_the_rest_mean():
+    elapsed = np.array([0.07, 0.13, 0.2])
+    signal = {
+        "t": np.r_[np.arange(11), 10 + elapsed],
+        "i": np.r_[np.linspace(0.0, 0.0008, 11), [-4.9, -5.1, -5.0]],
+        "v": np.r_[np.linspace(3.8, 3.81, 11), [3.6, 3.5, 3.49]],
+        "step_clocks": {"step_time_s": np.r_[np.arange(11), elapsed]},
+        "segments": [{"start": 0}],
+    }
+    pulse = {"start": 11, "end": 14, "segment": 1, "current_a": -5.0}
+    measured, reason = pulse_checkpoint(
+        signal, pulse, rest_current_threshold_a=0.001, plateau_tolerance=0.05
+    )
+    assert reason is None
+    assert measured["sample_times_s"] == pytest.approx([0.07, 0.13])
+    assert measured["onset_time_s"] == pytest.approx(10.0)
+    assert measured["value_ohm"] == pytest.approx((3.55 - 3.805) / (-5.0 - 0.0004))
 
-    records = analyse(syn.ramped_pulse_file(), mode="closed_form")
-    second = fits(records, 2)
-    assert second
-    for record in second:
-        assert record["attributes"]["first_valid_latency_s"] == pytest.approx(0.5)
-        assert record["attributes"]["provided"], record["attributes"]["not_provided_reasons"]
-        assert value(record, "r0") == pytest.approx(TRUTH["r0"], rel=0.03)
-        # The half-current sample is treated as part of the plateau, which biases the branches a little.
-        assert value(record, "r1") == pytest.approx(TRUTH["r"][0], rel=0.05)
-        assert value(record, "tau1") == pytest.approx(TRUTH["tau"][0], rel=0.02)
+    signal["i"][11] = -2.0
+    measured, reason = pulse_checkpoint(
+        signal, pulse, rest_current_threshold_a=0.001, plateau_tolerance=0.05
+    )
+    assert measured is None
+    assert reason == "dcir_bracket_not_on_current_plateau"
 
 
 def test_noisy_data_give_honest_uncertainties():
     """With 0.2 mV of noise, whatever is provided lies within a few reported standard errors of the truth."""
 
     frame = syn.pulse_file([20.0, 20.0, 20.0], rest_s=1500.0)
-    import numpy as np
-
     noisy = frame.with_columns(
         voltage_v=frame["voltage_v"] + np.random.default_rng(3).standard_normal(frame.height) * 2e-4
     )
@@ -142,8 +157,6 @@ def test_noisy_data_give_honest_uncertainties():
 def _edit_pulses(frame, edit):
     """Copy of ``frame`` with ``edit(voltage, start, end)`` applied to every discharge pulse (rows [start, end))."""
 
-    import numpy as np
-
     voltage = frame["voltage_v"].to_numpy().copy()
     current = frame["current_a"].to_numpy()
     active = (current < -1e-3).astype(int)
@@ -153,14 +166,11 @@ def _edit_pulses(frame, edit):
     for start, end in zip(starts, ends):
         if end - start < 200:
             edit(voltage, start, end)
-    import polars as pl
-
     return frame.with_columns(pl.Series("voltage_v", voltage))
 
 
-def test_a_first_sample_with_a_part_way_voltage_is_not_the_first_valid_sample():
-    """Some cyclers log the first sample of a step with the new current and a voltage still part-way: the step to
-    it is not the ohmic step. The next sample, 0.5 s later here, is the first valid one."""
+def test_a_part_way_voltage_at_the_edge_does_not_replace_the_fixed_checkpoint():
+    """The Neware-style first sample is at 0 s, while the fixed checkpoint is at 0.1 s."""
 
     frame = syn.pulse_file([10.0] * 3, rest_s=1500.0)
 
@@ -171,11 +181,10 @@ def test_a_first_sample_with_a_part_way_voltage_is_not_the_first_valid_sample():
     second = fits(records, 2)
     assert len(second) == 3
     for record in second:
-        assert record["attributes"]["first_valid_latency_s"] == pytest.approx(0.5)
+        assert record["attributes"]["r0_anchor_s"] == pytest.approx(0.1)
         assert record["attributes"]["provided"], record["attributes"]["not_provided_reasons"]
         assert value(record, "r0") == pytest.approx(TRUTH["r0"], rel=0.02)
-        # The uncorrected step at the first valid sample includes what the branches charged in 0.5 s.
-        assert record["attributes"]["r0_first_valid_uncorrected_ohm"] > value(record, "r0")
+        assert value(record, "r_dc_0_1s") > value(record, "r0")
 
 
 def test_the_pulse_end_check_is_recorded_and_small_where_the_circuit_is_exact(long_rest_records):
@@ -206,6 +215,7 @@ def test_parameters_that_do_not_reproduce_the_pulse_are_refused_and_store_no_val
         assert not record["attributes"]["provided"]
         assert "pulse_end_not_reproduced" in record["attributes"]["not_provided_reasons"]
         assert record["attributes"]["pulse_end_error_fraction"] > 0.1
+        assert record["metrics"]["r_dc_0_1s"]["status"] == "ok"
         for name in PARAMETERS[record["attributes"]["order"]]:
             assert record["metrics"][name]["value"] is None
 
@@ -314,16 +324,41 @@ def test_a_numerical_failure_in_closed_form_mode_is_reported_not_hidden(monkeypa
         assert record["metrics"]["r0"]["value"] is None
 
 
-def test_the_ohmic_resistance_is_refused_when_the_first_sample_is_too_late_for_the_fast_branch():
-    """A 20 s first-sample latency cannot see a 15 s branch charge: R0 is not determined."""
+def test_samples_starting_after_0_1_s_do_not_backfill_the_checkpoint(monkeypatch):
+    frame = syn.pulse_file([10.0] * 3, rest_s=1500.0, dt=0.05).filter(
+        (pl.col("current_a") >= -3.0) | (pl.col("step_time_s") > 0.1)
+    )
+    monkeypatch.setattr(ecm_fit, "pybop_available", lambda: (False, "PyBOP not installed"))
+    for mode, expected_method in (("closed_form", ecm_fit.CLOSED_FORM), ("auto", ecm_fit.PYBOP)):
+        found = fits(analyse(frame, mode=mode))
+        assert len(found) == 6
+        for record in found:
+            attrs = record["attributes"]
+            assert not attrs["provided"]
+            assert attrs["method"] == expected_method
+            assert record["metrics"]["r_dc_0_1s"]["reason"] == "dcir_time_not_bracketed"
+            assert record["metrics"]["r0"]["value"] is None
+            if mode == "auto":
+                assert attrs["fallback_reason"] == "dcir_time_not_bracketed"
 
-    frame = syn.pulse_file([10.0] * 3, rest_s=1500.0, dt=10.0)
-    records = analyse(frame, mode="closed_form")
-    for record in fits(records, 1):
-        status = record["attributes"].get("parameter_status", {})
-        reasons = record["attributes"].get("parameter_reasons", {})
-        assert status.get("R0") == "not_determined", (status, reasons)
-        assert "first_sample_latency_not_small_against_tau" in reasons["R0"]
+
+def test_scipy_nonconvergence_triggers_fallback_and_keeps_measured_dcir(monkeypatch):
+    from scipy import optimize
+
+    least_squares = optimize.least_squares
+
+    def stop_early(*args, **kwargs):
+        result = least_squares(*args, **{**kwargs, "max_nfev": 1})
+        assert not result.success and np.all(np.isfinite(result.x))
+        return result
+
+    monkeypatch.setattr(optimize, "least_squares", stop_early)
+    monkeypatch.setattr(ecm_fit, "pybop_available", lambda: (False, "PyBOP not installed"))
+    records = fits(analyse(syn.pulse_file([10.0] * 3, rest_s=1500.0)))
+    assert len(records) == 6
+    for record in records:
+        assert "least_squares did not converge" in record["attributes"]["fallback_reason"]
+        assert record["metrics"]["r_dc_0_1s"]["status"] == "ok"
         assert record["metrics"]["r0"]["value"] is None
 
 

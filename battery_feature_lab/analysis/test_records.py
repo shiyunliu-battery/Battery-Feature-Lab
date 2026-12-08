@@ -117,7 +117,14 @@ def analyze_test_structure(
                 source_intervals=[_interval(signal, first["start"], last["end"], "pulse_block")],
                 attributes={
                     "block": number,
-                    "kind": "hppc_like" if clusters >= 3 else "pulse_set",
+                    "kind": (
+                        "hppc_like"
+                        if clusters >= 3
+                        and basis["scale"] == "declared_voltage_window"
+                        and basis["status"] == "anchored_by_measured_full_charge_and_discharge"
+                        and not basis["quality_flags"]
+                        else "pulse_set"
+                    ),
                     "pulse_count": len(block),
                     "termination_counts": {
                         status: sum(p["termination"] == status for p in block)

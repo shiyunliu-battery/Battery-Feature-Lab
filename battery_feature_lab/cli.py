@@ -49,9 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "closed_form", "pybop", "off"),
         default="auto",
         help=(
-            "Equivalent-circuit parameters of pulse tests, first and second order. auto: the first valid "
-            "sample and the post-pulse relaxation (closed form, no extra needed), PyBOP only for a chain "
-            "of pulses or a numerical failure; closed_form: that method only; pybop: PyBOP only (needs the "
+            "Equivalent-circuit parameters of pulse tests, first and second order. auto: 0.1 s DC "
+            "resistance and post-pulse relaxation, with PyBOP if the default fit cannot run or converge; "
+            "closed_form: default fit only; pybop: PyBOP only (needs the "
             "ecm extra); off."
         ),
     )

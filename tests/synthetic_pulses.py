@@ -29,10 +29,10 @@ class Recorder:
     def step(self, duration, current, dt, log=True):
         tr = self.truth
         n = max(round(duration / dt), 1)
-        for _ in range(n):
+        for sample in range(n):
             v = self.ocv(self.soc) + current * tr["r0"] + float(np.sum(self.v_rc))
             if log:
-                self.rows.append((self.t, current, v))
+                self.rows.append((self.t, current, v, sample * dt))
             for k in range(2):
                 a = np.exp(-dt / tr["tau"][k])
                 self.v_rc[k] = self.v_rc[k] * a + current * tr["r"][k] * (1 - a)
@@ -58,6 +58,7 @@ class Recorder:
                 "test_time_s": arr[:, 0],
                 "current_a": arr[:, 1],
                 "voltage_v": v,
+                "step_time_s": arr[:, 3],
                 "_source_row": np.arange(len(arr)),
                 "record_index": np.arange(len(arr)),
             }
@@ -96,7 +97,7 @@ def _base(rec, charge_a=1.0):
     rec.step(3600, 0.0, 10.0)
 
 
-def pulse_file(durations, current=4.0, rest_s=120.0, dt=0.5):
+def pulse_file(durations, current=4.0, rest_s=120.0, dt=0.1):
     """Full charge, discharge, charge, then one discharge pulse per entry of ``durations`` with a
     rest of ``rest_s`` between them: pulses of any length, regular or not."""
 

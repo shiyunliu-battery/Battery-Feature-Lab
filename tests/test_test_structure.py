@@ -44,6 +44,23 @@ def test_a_single_step_is_an_accident_not_a_pulse_test():
     assert any("fewer_than_3_steps_of_equal_duration" in r["reasons"] for r in found["rejected"])
 
 
+def test_unverified_soc_levels_do_not_turn_a_pulse_set_into_hppc():
+    from battery_feature_lab.analysis.test_records import analyze_test_structure
+
+    frame = syn.hppc_file(soc_levels=5)
+    for voltage_limits, expected in ((None, "pulse_set"), ((3.0, 4.2), "hppc_like")):
+        config = AnalysisConfig(
+            rest_current_threshold_a=1e-3, voltage_limits_v=voltage_limits, ecm_fit="off"
+        )
+        blocks = [
+            record["attributes"]
+            for record in analyze_test_structure(frame, config, cell_id="synthetic")
+            if record["record_type"] == "operation.pulse_block"
+        ]
+        assert any(block["soc_levels_5_percent"] >= 3 for block in blocks)
+        assert {block["kind"] for block in blocks} == {expected}
+
+
 def test_two_equal_steps_are_not_enough_and_irregular_durations_are_rejected():
     for durations in ([5.0, 5.0], [3.0, 7.0, 12.0, 19.0, 31.0]):
         signal, _, _, basis = structure(syn.pulse_file(durations))

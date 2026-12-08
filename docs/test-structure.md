@@ -69,16 +69,19 @@ fall into two clearly separate groups (the longest at least 3 times the shortest
 form one unit of at most 4. At most 40 units per file are evenly selected. Every record names its `method` and, when
 that is not the main one, its `fallback_reason`.
 
-**Main method, `relaxation_closed_form`** (no PyBOP, no random start), for a unit of one pulse that follows a rest:
+**Main method, `relaxation_closed_form`**, for one pulse following a rest:
 
-- `R0` is the voltage step at the first valid sample, from the last rest sample, over the plateau current, less what the
-  fitted branches charged by then. The first valid sample has its current on the plateau (within 5 %,
-  `ecm_plateau_tolerance`) and is past the voltage jump: the voltage that follows it moves by at most 25 % of the step so
-  far (`ecm_first_sample_settle_fraction`). Some cyclers log the first sample of a step with the new current and a voltage
-  still part-way (a Neware pack: 1.1 V of a 2.7 V step), which would give 5 mohm for a 13 mohm cell. The latency of the
-  sample after the pulse began is recorded (`first_valid_latency_s`; 0 on cyclers whose first sample is already past the
-  jump, 0.1 s on the pack). `R0` is a short-time value of the pulse as measured, taken from a terminal voltage change over
-  a current change, and is reported as an ECM parameter, not as a resistance of the cell.
+- `r_dc_0_1s` is calculated following Naylor Marlow, Chen and Wu (2024), [Degradation in parallel-connected
+  lithium-ion battery packs under thermal gradients](https://doi.org/10.1038/s44172-023-00153-5), using
+  [`Calculate_HPPC_Resistance_Corr.m`](https://doi.org/10.5281/zenodo.10207731). The means of the last 11
+  pre-pulse samples give the rest baseline. Voltage and current are linearly interpolated at 0.1 s
+  (an exact sample can be used directly), then the voltage change is divided by the current change.
+  The samples must be on the current plateau and at most 0.2 s apart. The step clock must agree with
+  elapsed test time, or the rest and pulse must share the timestamp at the edge. The record gives
+  the clock, bracket and baseline. A missing bracket produces a reason and no fixed-time value.
+- `R0` is the effective series resistance after subtracting the fitted branches' contribution at 0.1 s,
+  `sum_k R_k (1 - exp(-0.1 / tau_k))`. The finite-time DC resistance is retained independently of the
+  fit outcome. For a multi-pulse unit it describes the first pulse.
 - Each branch is read from the relaxation after the pulse: `v(s) = v_inf + sum_k b_k exp(-s / tau_k)` with
   `b_k = I R_k (1 - exp(-T / tau_k))` for a pulse of duration `T` and current `I`, so `R_k = b_k / (I (1 - exp(-T / tau_k)))`
   and `C_k = tau_k / R_k`. The linear terms are solved exactly on a grid of time constants and the result is refined by
@@ -87,12 +90,11 @@ that is not the main one, its `fallback_reason`.
 - The parameters must also reproduce the pulse they were read from: at the last sample on the plateau, the measured
   voltage less the relaxed voltage must equal `I R0 + sum_k I R_k (1 - exp(-t / tau_k))` within 10 %
   (`ecm_pulse_end_error_max`; recorded as `pulse_end_error_fraction`, `pulse_end_error_mv`, `pulse_end_observed_mv`).
-  A process faster than the first rest sample (0.44 s on a cycler that logs rests every 0.5 s) is in the pulse but in
-  neither `R0` nor the relaxation; this is where it shows. Otherwise the order is `not_provided` with
-  `pulse_end_not_reproduced`.
+  An order that fails this check is unavailable with `pulse_end_not_reproduced`. A passing check can still
+  leave faster polarization unresolved and absorbed by the effective series resistance.
 
 **Alternative, `pybop_thevenin`**, only where the closed form cannot be applied: a chain of pulses (the second does not
-start from rest; `fallback_reason: multi_pulse_unit`), a window with too few finite samples, or a numerical failure of
+start from rest; `fallback_reason: multi_pulse_unit`), a missing 0.1 s checkpoint, a window with too few finite samples, or a numerical failure of
 the closed form for the first order (`closed_form_failed: ...`). The unit is simulated from the relaxed state with
 `pybamm.equivalent_circuit.Thevenin` and fitted with `pybop.Problem` (RMSE cost, `SciPyMinimize`), from three starts,
 with the open-circuit voltage slope read from the state-of-charge basis. The observed voltage step over the current
@@ -104,11 +106,11 @@ for a second opinion.
 An order is provided only when every parameter is determined: no value is at its bound; the rest before the pulse is at
 least 3 time constants and the relaxation window at least 2; the branch exceeds 3 times the voltage noise; the relative
 RMSE is at most 0.1; for the closed form, the relative standard errors are at most 0.25
-(`ecm_closed_form_max_relative_se`), the pulse-end check passes and the first-sample latency plus one sample interval is
+(`ecm_closed_form_max_relative_se`), the pulse-end check passes and the 0.1 s anchor plus one sample interval is
 at most 0.1 of the fastest time constant (`ecm_r0_latency_to_tau_max`); for PyBOP, the three starts agree; and, for the second order, the RMSE is
 at least 15 % below the first order's. An order that fails gets `not_computable` metrics, no stored value, and
 `not_provided_reasons` (for example `branch1:at_parameter_bound`, `branch2:rest_before_shorter_than_3_tau`,
-`R0:first_sample_latency_not_small_against_tau`, `no_gain_over_first_order`). The per-file `response.ecm_summary` counts
+`R0:dcir_anchor_not_early_against_resolved_tau`, `no_gain_over_first_order`). The per-file `response.ecm_summary` counts
 units fitted and orders provided, the units by method and the fallback reasons.
 
 A parameter is the pulse's effective value for the window fitted. A first-order fit of data that need two time

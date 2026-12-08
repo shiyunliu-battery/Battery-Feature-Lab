@@ -34,4 +34,4 @@ jobs:
           python-version: "3.12"
       - run: uv sync --extra dev --extra ecm
       - run: uv run --no-sync python -c "import pybop"
-      - run: uv run --no-sync pytest -q tests/test_test_structure.py tests/test_ecm_fit.py
+      - run: uv run --no-sync pytest -q tests/test_test_structure.py tests/test_ecm_fit.py tests/test_ecm_closed_form.py
