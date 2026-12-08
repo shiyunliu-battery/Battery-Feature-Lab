@@ -21,6 +21,7 @@ CORE_TYPES = {
     "response.ecm_summary",
     "response.relaxation_signature",
     "response.cycle_summary",
+    "response.reported_cycle_capacity",
     "response.ica_curve",
     "response.dva_curve",
     "evolution.capacity",
