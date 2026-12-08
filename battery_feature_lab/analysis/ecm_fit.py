@@ -1,17 +1,36 @@
-"""First- and second-order equivalent-circuit fits of pulse tests with PyBOP.
+"""First- and second-order equivalent-circuit parameters of pulse tests.
 
 A *fit unit* is one pulse, or a short chain of pulses separated only by short rests (a discharge and
-a charge pulse, say), together with the rests around it. The unit is simulated from a relaxed state
-with a Thevenin model (``pybamm.equivalent_circuit.Thevenin``) and its resistances and capacitances
-are fitted to the measured voltage with several starts. A parameter is *provided* only when the data
-support it; otherwise the metric is ``not_computable`` and the reason is recorded. No fitted value
-of a rejected order is written anywhere.
+a charge pulse, say), together with the rests around it. Only parameters are produced, never a model.
+
+Two methods, in this order:
+
+1. ``relaxation_closed_form`` (the main method; needs neither PyBOP nor a random start). For a unit of
+   one pulse that follows a rest, the ohmic resistance is the voltage step at the first sample of the
+   pulse whose current has reached its plateau (about 0.1 s on most cyclers; the latency is recorded)
+   over the current, less what the branches charged within that latency. Each branch is read from the
+   relaxation after the pulse, ``v(s) = v_inf + sum_k b_k exp(-s / tau_k)`` with
+   ``b_k = I R_k (1 - exp(-T / tau_k))`` for a pulse of duration ``T`` and current ``I``, by variable
+   projection (the linear terms solved exactly on a grid of time constants, then refined).
+2. ``pybop_thevenin`` (the alternative). Only when the closed form cannot be applied (a chain of
+   pulses, whose branches do not start from rest) or its numerical solution fails, the unit is
+   simulated from a relaxed state with a Thevenin model (``pybamm.equivalent_circuit.Thevenin``) and
+   fitted to the measured voltage with several starts. ``AnalysisConfig.ecm_fit`` can also ask for one
+   method only (``closed_form``, ``pybop``). A result that the closed form judges unsupported is not
+   sent to PyBOP for a second opinion: the method is fixed by the structure of the unit, not by the
+   outcome.
+
+A parameter is *provided* only when the data support it; otherwise the metric is ``not_computable``
+and the reason is recorded. No fitted value of a rejected order is written anywhere.
 
 Policy (all in ``DEFAULT_ANALYSIS_POLICY``, all awaiting domain review):
 
-* determined: the starts that fit equally well agree within a factor, no parameter is at a bound,
-  the window is at least twice the time constant, the rest before the unit is at least three time
-  constants, and the branch voltage is at least three times the residual;
+* determined: no parameter is at a bound, the window is at least twice the time constant, the rest
+  before the unit is at least three time constants, the branch voltage is at least three times the
+  residual, and, for the closed form, the relative standard errors of the branch parameters are
+  below a set fraction (for PyBOP, the starts that fit equally well agree within a factor);
+* the ohmic resistance is determined when the first-sample latency is a small fraction of the
+  fastest time constant;
 * an order is provided only if all of its parameters are determined, the fit is good, and (for the
   second order) the residual is lower than the first order's by a set fraction.
 """
@@ -23,6 +42,7 @@ from typing import Any
 
 import numpy as np
 
+from battery_feature_lab._version import __version__
 from battery_feature_lab.analysis.schema import AnalysisConfig, make_record, metric
 
 R_RANGE = (0.01, 3.0)  # bounds of each resistance, as multiples of the total resistance of the unit
@@ -157,7 +177,251 @@ def _nearest_level(value: float, unit: dict[str, Any]) -> float:
 
 
 # ---------------------------------------------------------------------------------------------------
-# PyBOP
+# Closed form: first valid sample and the relaxation after the pulse
+
+CLOSED_FORM = "relaxation_closed_form"
+PYBOP = "pybop_thevenin"
+MAX_RELAXATION_POINTS = 2000
+
+
+def closed_form_inputs(
+    signal: dict[str, Any], unit: dict[str, Any], post_cap_s: float, plateau_tolerance: float
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The first valid sample and the relaxation of a one-pulse unit, or why the closed form cannot be used."""
+
+    if len(unit["pulses"]) != 1:
+        return None, "multi_pulse_unit"
+    pulse = unit["pulses"][0]
+    t, i, v = signal["t"], signal["i"], signal["v"]
+    segs = signal["segments"]
+    start, end = int(pulse["start"]), int(pulse["end"])
+    if start < 1 or end >= t.size:
+        return None, "no_rest_around_the_pulse"
+    plateau = float(pulse["current_a"])
+    if not np.isfinite(plateau) or plateau == 0.0:
+        return None, "no_plateau_current"
+    inside = np.arange(start, end)
+    on_plateau = inside[np.abs(i[inside] - plateau) <= plateau_tolerance * abs(plateau)]
+    on_plateau = on_plateau[np.isfinite(t[on_plateau]) & np.isfinite(v[on_plateau])]
+    steps = np.diff(t[start:end])
+    steps = steps[np.isfinite(steps) & (steps > 0)]
+    dt_pulse = float(np.median(steps)) if steps.size else float(signal["dt_median_s"])
+    after = segs[pulse["segment"] + 1]
+    t_off = float(t[start] + pulse["duration_s"])
+    stop = min(after["end"], int(np.searchsorted(t, t_off + min(after["duration_s"], post_cap_s), side="right")))
+    idx = np.arange(end, stop)
+    s = t[idx] - t_off
+    # Samples taken while the current is still ramping down mix two states and are not relaxation.
+    ok = np.isfinite(s) & np.isfinite(v[idx]) & (s >= 0) & (np.abs(i[idx]) <= plateau_tolerance * abs(plateau))
+    idx, s = idx[ok], s[ok]
+    keep = np.r_[True, np.diff(s) > 0] if s.size else np.array([], dtype=bool)
+    idx, s = idx[keep], s[keep]
+    if s.size < 10:
+        return None, "too_few_finite_samples_in_the_window"
+    y = v[idx]
+    if s.size > MAX_RELAXATION_POINTS:  # keep the fast start whole, thin the tail evenly
+        head = np.arange(200)
+        tail = np.linspace(200, s.size - 1, MAX_RELAXATION_POINTS - 200).round().astype(int)
+        pick = np.unique(np.r_[head, tail])
+        s, y = s[pick], y[pick]
+    first = None
+    if on_plateau.size:
+        j = int(on_plateau[0])
+        first = {"index": j, "latency_s": float(t[j] - t[start]), "v": float(v[j])}
+    return {
+        "plateau_a": plateau,
+        "duration_s": float(pulse["duration_s"]),
+        "v_pre": float(v[start - 1]),
+        "first_valid": first,
+        "dt_pulse_s": dt_pulse,
+        "s": s,
+        "y": y,
+        "dt_relax_s": float(np.median(np.diff(s[:50]))),
+    }, None
+
+
+def _projected(s: np.ndarray, y: np.ndarray, taus: tuple[float, ...]) -> tuple[np.ndarray, float]:
+    """Linear terms (offset and one amplitude per branch) for fixed time constants, and the squared error."""
+
+    basis = np.column_stack([np.ones_like(s)] + [np.exp(-s / tau) for tau in taus])
+    coef, *_ = np.linalg.lstsq(basis, y, rcond=None)
+    err = y - basis @ coef
+    return coef, float(err @ err)
+
+
+def _fit_relaxation(s: np.ndarray, y: np.ndarray, n_rc: int, tau_bounds: tuple[float, float]):
+    from scipy.optimize import least_squares
+
+    lo, hi = tau_bounds
+    best: tuple[float, tuple[float, ...], np.ndarray] | None = None
+    if n_rc == 1:
+        for tau in np.geomspace(lo, hi, 90):
+            coef, sse = _projected(s, y, (float(tau),))
+            if best is None or sse < best[0]:
+                best = (sse, (float(tau),), coef)
+    else:
+        grid = np.geomspace(lo, hi, 40)
+        for a in range(grid.size):
+            for b in range(a + 1, grid.size):
+                if grid[b] / grid[a] < 2.0:
+                    continue
+                taus = (float(grid[a]), float(grid[b]))
+                coef, sse = _projected(s, y, taus)
+                if best is None or sse < best[0]:
+                    best = (sse, taus, coef)
+    if best is None:
+        return None
+    _, taus0, coef0 = best
+    x0 = [coef0[0]]
+    for k in range(n_rc):
+        x0 += [coef0[1 + k], taus0[k]]
+    x0 = np.array(x0, dtype=float)
+    lower = np.array([-np.inf] + [-np.inf, lo] * n_rc)
+    upper = np.array([np.inf] + [np.inf, hi] * n_rc)
+    x0 = np.clip(x0, lower + 1e-12, upper - 1e-12)
+
+    def residual(x: np.ndarray) -> np.ndarray:
+        model = x[0] + sum(x[1 + 2 * k] * np.exp(-s / x[2 + 2 * k]) for k in range(n_rc))
+        return model - y
+
+    result = least_squares(residual, x0, bounds=(lower, upper), x_scale="jac", method="trf", max_nfev=400)
+    if not np.all(np.isfinite(result.x)):
+        return None
+    jac = result.jac
+    dof = max(s.size - result.x.size, 1)
+    try:
+        cov = (2.0 * result.cost / dof) * np.linalg.inv(jac.T @ jac)
+    except np.linalg.LinAlgError:
+        cov = np.full((result.x.size, result.x.size), np.inf)
+    return {
+        "x": result.x,
+        "cov": cov,
+        "rmse_v": float(np.sqrt(np.mean(result.fun**2))),
+    }
+
+
+def fit_closed_form(
+    data: dict[str, Any],
+    n_rc: int,
+    *,
+    rest_before_s: float,
+    config: AnalysisConfig,
+) -> dict[str, Any]:
+    """Parameters of one order from the first valid sample and the relaxation; raw diagnostics."""
+
+    s, y = data["s"], data["y"]
+    plateau, duration = data["plateau_a"], data["duration_s"]
+    t_obs = float(s[-1])
+    tau_bounds = (max(2.0 * data["dt_relax_s"], 1e-3), 5.0 * t_obs)
+    if tau_bounds[0] >= tau_bounds[1]:
+        return {"n_rc": n_rc, "failed": True, "errors": ["window_too_short_for_any_time_constant"]}
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = _fit_relaxation(s, y, n_rc, tau_bounds)
+    except Exception as exc:  # noqa: BLE001  # a numerical failure is information, not a crash
+        return {"n_rc": n_rc, "failed": True, "errors": [f"{type(exc).__name__}: {str(exc)[:120]}"]}
+    if fit is None:
+        return {"n_rc": n_rc, "failed": True, "errors": ["no_finite_solution"]}
+    x, cov = fit["x"], fit["cov"]
+    branches = []
+    for k in range(n_rc):
+        b, tau = float(x[1 + 2 * k]), float(x[2 + 2 * k])
+        branches.append({"k": k, "b": b, "tau": tau, "at": 1 + 2 * k})
+    branches.sort(key=lambda item: item["tau"])  # fast branch first
+    margin = config.policy("ecm_bound_margin_fraction")
+    ratio_rest = config.policy("ecm_min_rest_to_tau_ratio")
+    ratio_window = config.policy("ecm_min_window_to_tau_ratio")
+    ratio_noise = config.policy("ecm_min_branch_to_noise_ratio")
+    max_se = config.policy("ecm_closed_form_max_relative_se")
+    rmse = fit["rmse_v"]
+    status: dict[str, str] = {}
+    reasons: dict[str, list[str]] = {}
+    parameters: list[tuple[float, float]] = []
+    relative_se: dict[str, float | None] = {}
+
+    def worsen(name: str, state: str, why: str) -> None:
+        if status[name] == "determined" or (state == "at_bound" and status[name] != "at_bound"):
+            status[name] = state
+        reasons[name].append(why)
+
+    for number, item in enumerate(branches, start=1):
+        name = f"branch{number}"
+        status[name] = "determined"
+        reasons[name] = []
+        b, tau, at = item["b"], item["tau"], item["at"]
+        g = 1.0 - np.exp(-duration / tau)
+        resistance = b / (plateau * g) if g > 0 else float("nan")
+        parameters.append((resistance, tau))
+        if not np.isfinite(resistance) or resistance <= 0:
+            worsen(name, "not_determined", "non_physical_sign")
+        if _near_bound(tau, tau_bounds, margin):
+            worsen(name, "at_bound", "at_parameter_bound")
+        # Relative standard errors by the delta method from the covariance of the fit.
+        with np.errstate(all="ignore"):
+            var_tau = float(cov[at + 1, at + 1])
+            se_tau = np.sqrt(var_tau) / tau if np.isfinite(var_tau) and var_tau >= 0 else np.nan
+            se_r = np.nan
+            if np.isfinite(resistance) and resistance > 0 and g > 0:
+                dg = -(duration / tau**2) * np.exp(-duration / tau)  # d g / d tau
+                grad = np.array([1.0 / b, -dg / g])
+                block = cov[np.ix_([at, at + 1], [at, at + 1])]
+                var_r = float(grad @ block @ grad)
+                se_r = np.sqrt(var_r) if np.isfinite(var_r) and var_r >= 0 else np.nan
+        # An error that cannot be estimated is stored as null, never as infinity (not valid JSON).
+        relative_se[f"r{number}"] = float(se_r) if np.isfinite(se_r) else None
+        relative_se[f"tau{number}"] = float(se_tau) if np.isfinite(se_tau) else None
+        if not (np.isfinite(se_r) and np.isfinite(se_tau)):
+            worsen(name, "not_determined", "parameter_uncertainty_not_estimable")
+        elif not (se_r <= max_se and se_tau <= max_se):
+            worsen(name, "not_determined", "parameter_uncertainty_large")
+        if t_obs < ratio_window * tau:
+            worsen(name, "not_determined", "window_shorter_than_2_tau")
+        if rest_before_s < ratio_rest * tau:
+            worsen(name, "not_determined", "rest_before_shorter_than_3_tau")
+        if abs(b) < ratio_noise * rmse:
+            worsen(name, "not_determined", "branch_below_noise")
+    # The ohmic resistance: the step at the first valid sample, less what the branches charged by then.
+    status["R0"], reasons["R0"] = "determined", []
+    first = data["first_valid"]
+    r0 = raw = latency = None
+    if first is None:
+        status["R0"] = "not_determined"
+        reasons["R0"].append("no_sample_on_the_current_plateau")
+    else:
+        latency = first["latency_s"]
+        raw = (first["v"] - data["v_pre"]) / plateau
+        # Time since the pulse began (the first sample of its segment, the convention that also fixes
+        # the pulse duration): the branches have charged by then. One sample interval of uncertainty
+        # in the onset is covered by the latency criterion below.
+        charged = sum(r * (1.0 - np.exp(-latency / tau)) for r, tau in parameters if np.isfinite(r))
+        r0 = raw - charged
+        if not np.isfinite(r0) or r0 <= 0:
+            status["R0"] = "not_determined"
+            reasons["R0"].append("non_physical_value")
+        fastest = min(tau for _, tau in parameters)
+        if (latency + data["dt_pulse_s"]) > config.policy("ecm_r0_latency_to_tau_max") * fastest:
+            status["R0"] = "not_determined"
+            reasons["R0"].append("first_sample_latency_not_small_against_tau")
+    return {
+        "method": CLOSED_FORM,
+        "n_rc": n_rc,
+        "failed": False,
+        "rmse_v": rmse,
+        "r0": r0,
+        "r0_first_valid_raw": raw,
+        "first_valid_latency_s": latency,
+        "pulse_sample_interval_s": data["dt_pulse_s"],
+        "branches": parameters,
+        "status": status,
+        "reasons": reasons,
+        "relative_se": relative_se,
+        "window_s": t_obs,
+    }
+
+
+# ---------------------------------------------------------------------------------------------------
+# PyBOP (the alternative method)
 
 
 def _make_model_and_values(
@@ -390,43 +654,26 @@ def analyze_ecm(
     cell_id: str,
     ocv_slope,
 ) -> list[dict[str, Any]]:
-    """One record per fit unit and order."""
+    """One record per fit unit and order; the method of each unit is recorded with it."""
 
-    base_limits = [
-        (
-            "The unit is simulated from a relaxed state: a parameter whose time constant is not "
-            "much shorter than the rest before the unit is not provided."
-        ),
-        (
-            "Resistances and capacitances describe the pulse as measured; they are not physical "
-            "electrode parameters."
-        ),
-    ]
-    if config.ecm_fit == "off":
+    mode = config.ecm_fit
+    if mode == "off":
         return []
     blocks = pulse_structure["blocks"]
     if not blocks:
         return []
-    ok, why = pybop_available()
-    if not ok:
-        return [
-            make_record(
-                record_id="response.ecm_fit:unavailable",
-                record_type="response.ecm_fit",
-                cell_id=cell_id,
-                cycle_scope="file",
-                source_intervals=[],
-                provider="PyBOP",
-                method_name="thevenin_pulse_fit",
-                provider_version="not installed",
-                applicability_status="not_computable",
-                applicability_reasons=["pybop_not_importable"],
-                quality_status="warning",
-                quality_flags=[why or "pybop_not_importable"],
-                interpretation_limits=base_limits,
-            )
-        ]
-    versions = pybop_versions()
+    pybop_state: dict[str, Any] = {}
+
+    def pybop() -> tuple[bool, dict[str, str] | None]:
+        """Ask for PyBOP only when a unit needs it: the main method never does."""
+
+        if not pybop_state:
+            ok, why = pybop_available()
+            pybop_state.update(ok=ok, why=why, versions=pybop_versions() if ok else None)
+        return pybop_state["ok"], pybop_state["versions"]
+
+    if mode == "pybop" and not pybop()[0]:
+        return [_unavailable_record(cell_id, pybop_state["why"])]
     units = build_units(signal, blocks)
     total_units = len(units)
     units = select_units(units, int(config.policy("ecm_max_fits")))
@@ -441,7 +688,6 @@ def analyze_ecm(
     records: list[dict[str, Any]] = []
     for number, unit in enumerate(units, start=1):
         first, last = unit["pulses"][0], unit["pulses"][-1]
-        window = _unit_window(signal, unit, post_cap_s=600.0)
         unit_id = f"u{number:03d}"
         a_int = segs[first["segment"] - 1]["source_interval"]
         b_int = segs[last["segment"] + 1]["source_interval"]
@@ -468,34 +714,103 @@ def analyze_ecm(
             }
             for p in unit["pulses"]
         ]
-        if window is None:
-            for order in (1, 2):
-                records.append(
-                    _record(
-                        cell_id, unit_id, unit, order, interval, pulses, soc_start, None, None,
-                        versions, config, base_limits,
-                        not_provided=["too_few_finite_samples_in_the_window"],
-                        ocv_choice=ocv_choice, capacity=capacity, rest_before=rest_before,
-                        total_units=total_units, fitted_units=len(units), soc_info=soc_info,
-                    )
-                )
-            continue
-        v_pre = float(window["v"][0])
-        plateau = max(abs(p["current_a"]) for p in unit["pulses"])
-        # Total resistance of the first pulse: voltage change over the pulse divided by its current.
-        r_total = abs(float(signal["v"][first["end"] - 1]) - v_pre) / abs(first["current_a"])
-        dt = window["sample_interval_s"]
-        t_obs = float(window["t"][-1])
+        common = {
+            "cell_id": cell_id, "unit_id": unit_id, "unit": unit, "interval": interval,
+            "pulses": pulses, "soc_start": soc_start, "config": config, "ocv_choice": ocv_choice,
+            "capacity": capacity, "rest_before": rest_before, "total_units": total_units,
+            "fitted_units": len(units), "soc_info": soc_info,
+        }
         notes: list[str] = []
         usable_slope = slope is not None and capacity is not None and capacity_measured
         if slope is None:
             notes.append("ocv_slope_unknown")
         if capacity is not None and not capacity_measured:
             notes.append("capacity_not_measured")
+
+        # 1. The closed form, where the unit is one pulse that follows a rest.
+        method: str | None = None
+        fallback_reason: str | None = None
+        fits: dict[int, dict[str, Any]] | None = None
+        data: dict[str, Any] | None = None
+        not_provided: list[str] = []
+        if mode in ("auto", "closed_form"):
+            data, why = closed_form_inputs(
+                signal, unit, 600.0, config.policy("ecm_plateau_tolerance")
+            )
+            if data is None:
+                if mode == "closed_form":
+                    method, not_provided = CLOSED_FORM, [why or "closed_form_not_applicable"]
+                else:
+                    fallback_reason = why
+            else:
+                fits = {
+                    order: fit_closed_form(data, order, rest_before_s=rest_before, config=config)
+                    for order in (1, 2)
+                }
+                if fits[1].get("failed") and mode == "auto":
+                    fallback_reason = "closed_form_failed: " + "; ".join(
+                        str(e) for e in fits[1].get("errors", []) if e
+                    )
+                    fits = None
+                else:
+                    method = CLOSED_FORM
+        else:
+            fallback_reason = "pybop_requested"
+        if method == CLOSED_FORM:
+            if fits is None:  # not applicable and closed form only
+                for order in (1, 2):
+                    records.append(
+                        _record(
+                            order=order, fits=None, window=None, method=CLOSED_FORM,
+                            fallback_reason=None, not_provided=not_provided, versions=None,
+                            **common,
+                        )
+                    )
+                continue
+            span = max(float(np.max(data["y"]) - np.min(data["y"])), 1e-6)
+            for order in (1, 2):
+                records.append(
+                    _record(
+                        order=order, fits=fits, window=None, method=CLOSED_FORM,
+                        fallback_reason=None, delta_v=span, notes=notes, versions=None,
+                        slope=slope if usable_slope else None, data=data, **common,
+                    )
+                )
+            continue
+
+        # 2. PyBOP: a chain of pulses, a numerical failure, or an explicit request.
+        pybop_ok, versions = pybop()
+        if not pybop_ok:
+            for order in (1, 2):
+                records.append(
+                    _record(
+                        order=order, fits=None, window=None, method=PYBOP,
+                        fallback_reason=fallback_reason, versions=None,
+                        not_provided=["pybop_not_importable"], **common,
+                    )
+                )
+            continue
+        window = _unit_window(signal, unit, post_cap_s=600.0)
+        if window is None:
+            for order in (1, 2):
+                records.append(
+                    _record(
+                        order=order, fits=None, window=None, method=PYBOP,
+                        fallback_reason=fallback_reason, versions=versions,
+                        not_provided=["too_few_finite_samples_in_the_window"], **common,
+                    )
+                )
+            continue
+        v_pre = float(window["v"][0])
+        plateau = max(abs(p["current_a"]) for p in unit["pulses"])
+        # Total resistance of the first pulse: the search scale of the optimiser, not a result.
+        r_total = abs(float(signal["v"][first["end"] - 1]) - v_pre) / abs(first["current_a"])
+        dt = window["sample_interval_s"]
+        t_obs = float(window["t"][-1])
         temp = _temperature_c(signal, first["start"])
-        fits: dict[int, dict[str, Any]] = {}
+        pb_fits: dict[int, dict[str, Any]] = {}
         for order in (1, 2):
-            fits[order] = fit_order(
+            pb_fits[order] = fit_order(
                 window,
                 order,
                 r_total=max(r_total, 1e-9),
@@ -512,32 +827,90 @@ def analyze_ecm(
         for order in (1, 2):
             records.append(
                 _record(
-                    cell_id, unit_id, unit, order, interval, pulses, soc_start, window,
-                    fits, versions, config, base_limits, notes=notes, delta_v=delta_v,
-                    ocv_choice=ocv_choice, slope=slope if usable_slope else None, capacity=capacity,
-                    rest_before=rest_before, total_units=total_units, fitted_units=len(units),
-                    soc_info=soc_info,
+                    order=order, fits=pb_fits, window=window, method=PYBOP,
+                    fallback_reason=fallback_reason, delta_v=delta_v, notes=notes,
+                    versions=versions, slope=slope if usable_slope else None, **common,
                 )
             )
     return records
+
+
+def _unavailable_record(cell_id: str, why: str | None) -> dict[str, Any]:
+    return make_record(
+        record_id="response.ecm_fit:unavailable",
+        record_type="response.ecm_fit",
+        cell_id=cell_id,
+        cycle_scope="file",
+        source_intervals=[],
+        provider="PyBOP",
+        method_name="thevenin_pulse_fit",
+        provider_version="not installed",
+        applicability_status="not_computable",
+        applicability_reasons=["pybop_not_importable"],
+        quality_status="warning",
+        quality_flags=[why or "pybop_not_importable"],
+        interpretation_limits=[
+            "PyBOP was asked for (ecm_fit=pybop) and cannot be imported; nothing was fitted."
+        ],
+    )
 
 
 def _temperature_c(signal: dict[str, Any], index: int) -> float:
     return 25.0  # the thermal sub-model is switched off: resistance is taken as temperature-independent
 
 
+_CLOSED_FORM_LIMITS = [
+    (
+        "The branches are read from the relaxation after one pulse that starts from a relaxed state: a "
+        "parameter whose time constant is not much shorter than the rest before the pulse, or than "
+        "the relaxation window, is not provided."
+    ),
+    (
+        "The ohmic resistance is the voltage step at the first sample on the current plateau (its "
+        "latency is recorded) less what the branches charged by then; it is a short-time value of "
+        "the pulse as measured, not an electrode parameter."
+    ),
+    "Resistances and capacitances describe the pulse as measured; they are not physical electrode parameters.",
+]
+_PYBOP_LIMITS = [
+    (
+        "The unit is simulated from a relaxed state: a parameter whose time constant is not "
+        "much shorter than the rest before the unit is not provided."
+    ),
+    (
+        "Resistances and capacitances describe the pulse as measured; they are not physical "
+        "electrode parameters."
+    ),
+]
+_CLOSED_FORM_POLICY = (
+    "ecm_max_fits", "ecm_plateau_tolerance", "ecm_bound_margin_fraction",
+    "ecm_min_rest_to_tau_ratio", "ecm_min_window_to_tau_ratio", "ecm_min_branch_to_noise_ratio",
+    "ecm_closed_form_max_relative_se", "ecm_r0_latency_to_tau_max",
+    "ecm_second_order_rmse_gain_min", "ecm_relative_rmse_max",
+)
+_PYBOP_POLICY = (
+    "ecm_max_fits", "ecm_start_count", "ecm_start_agreement_factor",
+    "ecm_bound_margin_fraction", "ecm_min_rest_to_tau_ratio",
+    "ecm_min_window_to_tau_ratio", "ecm_min_branch_to_noise_ratio",
+    "ecm_second_order_rmse_gain_min", "ecm_relative_rmse_max",
+)
+
+
 def _record(
-    cell_id, unit_id, unit, order, interval, pulses, soc_start, window, fits, versions, config,
-    limits, *, not_provided=None, notes=None, delta_v=None, ocv_choice=None, slope=None,
-    capacity=None, rest_before=None, total_units=None, fitted_units=None,
-    soc_info=None,
+    *, cell_id, unit_id, unit, order, interval, pulses, soc_start, window, fits, versions, config,
+    method, fallback_reason, not_provided=None, notes=None, delta_v=None, ocv_choice=None,
+    slope=None, capacity=None, rest_before=None, total_units=None, fitted_units=None,
+    soc_info=None, data=None,
 ):
     reasons: list[str] = list(not_provided or [])
     metrics: dict[str, dict[str, Any]] = {}
+    closed_form = method == CLOSED_FORM
     attributes: dict[str, Any] = {
         "order": order,
         "unit": unit_id,
         "block": unit["block"],
+        "method": method,
+        "fallback_reason": fallback_reason,
         "pulses": pulses,
         "soc_start": soc_start,
         "ocv_source": ocv_choice,
@@ -555,19 +928,35 @@ def _record(
         fit = fits[order]
         if fit.get("failed"):
             reasons.append("optimiser_failed")
+            if fit.get("errors"):
+                attributes["errors"] = [str(e) for e in fit["errors"] if e][:3]
         else:
             attributes.update(
                 {
-                    "starts": fit["starts"],
-                    "starts_agreeing": fit["starts_agreeing"],
                     "rmse_mv": fit["rmse_v"] * 1e3,
                     "relative_rmse": fit["rmse_v"] / delta_v,
                     "parameter_status": fit["status"],
                     "parameter_reasons": fit["reasons"],
                 }
             )
-            bad = [k for k, s in fit["status"].items() if s != "determined"]
-            if "ocv_slope_unknown" in (notes or []) or "capacity_not_measured" in (notes or []):
+            if closed_form:
+                attributes.update(
+                    {
+                        "relaxation_window_s": fit["window_s"],
+                        "first_valid_latency_s": fit["first_valid_latency_s"],
+                        "pulse_sample_interval_s": fit["pulse_sample_interval_s"],
+                        "r0_first_valid_uncorrected_ohm": fit["r0_first_valid_raw"],
+                        "relative_standard_error": fit["relative_se"],
+                    }
+                )
+            else:
+                attributes.update(
+                    {"starts": fit["starts"], "starts_agreeing": fit["starts_agreeing"]}
+                )
+            bad = [k for k, st in fit["status"].items() if st != "determined"]
+            if not closed_form and (
+                "ocv_slope_unknown" in (notes or []) or "capacity_not_measured" in (notes or [])
+            ):
                 # Without a known slope the slow part of the voltage cannot be separated from the OCV.
                 bad = [k for k in bad] + [f"branch{j}" for j in range(1, order + 1)]
                 reasons.append("ocv_slope_or_capacity_unknown")
@@ -579,8 +968,7 @@ def _record(
                     1.0 - config.policy("ecm_second_order_rmse_gain_min")
                 ) * one["rmse_v"]:
                     reasons.append("no_gain_over_first_order")
-            branch_bad = [k for k in bad if k.startswith("branch")]
-            for k in branch_bad:
+            for k in (k for k in bad if k.startswith("branch")):
                 for why in fit["reasons"].get(k, []):
                     reasons.append(f"{k}:{why}")
             if "R0" in bad:
@@ -612,6 +1000,19 @@ def _record(
         quality_flags.update(soc_info.get("quality_flags", []))
         if soc_info["scale"] == "observed_window_only":
             quality_flags.add("soc_basis_cutoffs_not_verified")
+    if closed_form:
+        provider, version = "BFL", f"battery-feature-lab {__version__}"
+        method_name = f"relaxation_closed_form_{order}rc"
+        policy_keys, limits = _CLOSED_FORM_POLICY, _CLOSED_FORM_LIMITS
+        references = [
+            "Thevenin equivalent circuit: v(t) = OCV + I R0 + sum_k I R_k (1 - exp(-t / tau_k)) under a current step I",
+        ]
+    else:
+        provider = "PyBOP"
+        version = f"pybop {versions['pybop']}, pybamm {versions['pybamm']}" if versions else "not installed"
+        method_name = f"thevenin_{order}rc_pulse_fit"
+        policy_keys, limits = _PYBOP_POLICY, _PYBOP_LIMITS
+        references = []
     return make_record(
         record_id=f"response.ecm_fit:{unit_id}:o{order}",
         record_type="response.ecm_fit",
@@ -620,18 +1021,11 @@ def _record(
         source_intervals=[interval],
         attributes=attributes,
         metrics=metrics,
-        provider="PyBOP",
-        method_name=f"thevenin_{order}rc_pulse_fit",
-        provider_version=f"pybop {versions['pybop']}, pybamm {versions['pybamm']}",
-        parameters={
-            k: config.policy(k)
-            for k in (
-                "ecm_max_fits", "ecm_start_count", "ecm_start_agreement_factor",
-                "ecm_bound_margin_fraction", "ecm_min_rest_to_tau_ratio",
-                "ecm_min_window_to_tau_ratio", "ecm_min_branch_to_noise_ratio",
-                "ecm_second_order_rmse_gain_min", "ecm_relative_rmse_max",
-            )
-        },
+        provider=provider,
+        method_name=method_name,
+        provider_version=version,
+        parameters={k: config.policy(k) for k in policy_keys},
+        references=references,
         applicability_status="applicable" if provided else "not_computable",
         applicability_reasons=sorted(set(reasons)),
         quality_status="warning" if quality_flags or not provided else "ok",
@@ -658,6 +1052,8 @@ def ecm_summary_record(records: list[dict[str, Any]], *, cell_id: str, config: A
             {
                 "unit": a["unit"],
                 "block": a["block"],
+                "method": a.get("method"),
+                "fallback_reason": a.get("fallback_reason"),
                 "order": order,
                 "provided": a["provided"],
                 "soc_start": a["soc_start"],
@@ -674,6 +1070,15 @@ def ecm_summary_record(records: list[dict[str, Any]], *, cell_id: str, config: A
     }
     totals = {f"order{o}_fitted": sum(1 for r in fits if r["attributes"]["order"] == o) for o in (1, 2)}
     first = fits[0]["attributes"]
+    methods = {
+        m: len({r["attributes"]["unit"] for r in fits if r["attributes"].get("method") == m})
+        for m in (CLOSED_FORM, PYBOP)
+    }
+    fallbacks = Counter(
+        str(r["attributes"]["fallback_reason"]).split(":")[0]
+        for r in fits
+        if r["attributes"]["order"] == 1 and r["attributes"].get("fallback_reason")
+    )
     return make_record(
         record_id="response.ecm_summary",
         record_type="response.ecm_summary",
@@ -683,6 +1088,8 @@ def ecm_summary_record(records: list[dict[str, Any]], *, cell_id: str, config: A
         attributes={
             **counts,
             **totals,
+            "units_by_method": methods,
+            "fallback_reasons": dict(sorted(fallbacks.items())),
             "units_in_file": first.get("units_in_file"),
             "units_fitted": first.get("units_fitted"),
             "ocv_source": first.get("ocv_source"),

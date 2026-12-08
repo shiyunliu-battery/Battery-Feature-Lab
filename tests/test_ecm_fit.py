@@ -1,4 +1,6 @@
-"""PyBOP equivalent-circuit fits: recovery on exact synthetic data, honest refusal, and schema-valid records."""
+"""The PyBOP alternative (``ecm_fit="pybop"``): recovery on exact synthetic data, honest refusal, schema-valid records.
+
+The main closed-form method is tested in ``test_ecm_closed_form.py``."""
 
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ from battery_feature_lab.analysis.summary import compile_summary
 from battery_feature_lab.analysis.test_records import analyze_test_structure
 from battery_feature_lab.analysis.writer import validate_payload
 
-CONFIG = AnalysisConfig(rest_current_threshold_a=1e-3, voltage_limits_v=(3.0, 4.2))
+CONFIG = AnalysisConfig(rest_current_threshold_a=1e-3, voltage_limits_v=(3.0, 4.2), ecm_fit="pybop")
 PARAMETERS = {1: ("r0", "r1", "tau1"), 2: ("r0", "r1", "tau1", "r2", "tau2")}
 
 
@@ -37,6 +39,13 @@ def records():
 
 def fits(records):
     return {r["record_id"].split("response.ecm_fit:")[1]: r for r in records if r["record_type"] == "response.ecm_fit"}
+
+
+def test_the_method_and_the_reason_for_using_it_are_recorded(records):
+    for record in fits(records).values():
+        assert record["attributes"]["method"] == "pybop_thevenin"
+        assert record["attributes"]["fallback_reason"] == "pybop_requested"
+        assert record["method"]["provider"] == "PyBOP"
 
 
 def test_every_unit_reports_both_orders(records):

@@ -61,7 +61,9 @@ six-file write contract.
 | `relaxation_checkpoints_s` | `tuple[float, ...]` | Positive, unique rest-response checkpoints. |
 | `voltage_column` | `str | None` | Exact provider-output column selected as analysis voltage. Does not alter normalized data. |
 | `temperature_column` | `str | None` | Exact provider-output column selected as analysis temperature. Does not alter normalized data. |
-| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.4` defaults. |
+| `voltage_limits_v` | `tuple[float, float] | None` | The cell's lower and upper cutoff voltages; the state-of-charge basis checks run ends against them. |
+| `ecm_fit` | `str` | `auto` (default: closed-form `R0` and relaxation parameters, PyBOP only for a chain of pulses or a numerical failure), `closed_form`, `pybop` or `off`. See `docs/test-structure.md`. |
+| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.5` defaults. |
 
 Non-finite numbers, invalid ranges, empty channel names, unknown adapters, and unknown policy keys fail
 before analysis. Effective configuration is stored in `analysis_evidence.json` and contributes to the
@@ -312,7 +314,7 @@ equilibrium; it does not say how far from equilibrium.
 ## Scientific limits exposed by the API
 
 - Resistances come from equivalent-circuit fits of each pulse and are model parameters of the fitted circuit,
-  not intrinsic resistance or SOH; a terminal `delta-V/delta-I` is not reported.
+  not intrinsic resistance or SOH; no stand-alone terminal `delta-V/delta-I` resistance is reported (the ECM `R0` is a fit parameter).
 - Relaxation is finite terminal-voltage recovery, not equilibrium OCV.
 - Capacity-aligned coordinates are not SOC unless explicitly grounded.
 - Evolution requires source/joined cycle identity, structural completeness, and comparable operation:

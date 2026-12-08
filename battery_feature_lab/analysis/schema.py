@@ -13,7 +13,8 @@ SCHEMA_VERSION = "bfl.analysis/0.1"
 SUMMARY_SCHEMA_VERSION = "bfl.summary/0.1"
 METADATA_SCHEMA_VERSION = "bfl.metadata/0.1"
 VALIDATION_SCHEMA_VERSION = "bfl.validation/0.1"
-ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.4"
+ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.5"
+ECM_FIT_MODES = ("auto", "closed_form", "pybop", "off")
 DEFAULT_RELAXATION_CHECKPOINTS_S = (10.0, 30.0, 60.0, 300.0, 600.0, 1800.0)
 
 
@@ -91,8 +92,12 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "voltage_limit_tolerance_v": 0.02,
     "soc_anchor_min_run_fraction": 0.5,
     "capacity_agreement_fraction": 0.05,
-    # Equivalent-circuit fits (PyBOP).
+    # Equivalent-circuit parameters: the closed form from the first valid sample and the relaxation
+    # (main method), and PyBOP (alternative; the ``ecm_start_*`` keys apply to it only).
     "ecm_max_fits": 40.0,
+    "ecm_plateau_tolerance": 0.05,
+    "ecm_closed_form_max_relative_se": 0.25,
+    "ecm_r0_latency_to_tau_max": 0.1,
     "ecm_start_count": 3.0,
     "ecm_start_agreement_factor": 1.25,
     "ecm_bound_margin_fraction": 0.02,
@@ -199,8 +204,8 @@ class AnalysisConfig:
         object.__setattr__(self, "analysis_policy", policy)
         if self.input_adapter not in {"auto", "bds", "bdf"}:
             raise ValueError("input_adapter must be one of: auto, bds, bdf")
-        if self.ecm_fit not in {"auto", "off"}:
-            raise ValueError("ecm_fit must be one of: auto, off")
+        if self.ecm_fit not in ECM_FIT_MODES:
+            raise ValueError(f"ecm_fit must be one of: {', '.join(ECM_FIT_MODES)}")
         if self.ocv_source not in {None, "gitt", "low_rate", "pulse_rest"}:
             raise ValueError("ocv_source must be one of: gitt, low_rate, pulse_rest")
         if self.voltage_limits_v is not None:

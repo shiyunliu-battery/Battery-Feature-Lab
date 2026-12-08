@@ -108,6 +108,36 @@ def pulse_file(durations, current=4.0, rest_s=120.0, dt=0.5):
     return rec.frame()
 
 
+def chain_file(chains=4, pulse_s=10.0, short_rest_s=20.0, long_rest_s=1500.0, current=4.0, dt=0.5):
+    """Chains of a discharge and a charge pulse with only a short rest between them and a long rest
+    after each chain: the second pulse of a chain does not start from rest."""
+
+    rec = Recorder()
+    _base(rec)
+    rec.step(0.3 * 2.0 * 3600, -1.0, 10.0)  # away from the upper voltage, so the charge pulse is accepted
+    rec.step(3600, 0.0, 10.0)
+    for _ in range(chains):
+        rec.step(pulse_s, -current, dt)
+        rec.step(short_rest_s, 0.0, 1.0)
+        rec.step(pulse_s, current, dt)
+        rec.step(long_rest_s, 0.0, 1.0)
+    return rec.frame()
+
+
+def ramped_pulse_file(pulses=3, pulse_s=10.0, rest_s=1500.0, current=4.0, dt=0.5, ramp_fractions=(0.5,)):
+    """Discharge pulses whose current rises through ``ramp_fractions`` of the plateau first, as a
+    cycler that takes time to reach its set current does: the first sample on the plateau is later."""
+
+    rec = Recorder()
+    _base(rec)
+    for _ in range(pulses):
+        for fraction in ramp_fractions:
+            rec.step(dt, -current * fraction, dt)
+        rec.step(pulse_s, -current, dt)
+        rec.step(rest_s, 0.0, 1.0)
+    return rec.frame()
+
+
 def gitt_file(steps=8, step_hours=0.25, rest_s=1800.0):
     """Full cycle, then regular 0.5C steps of 15 min (12.5 % of the capacity) with long rests."""
 

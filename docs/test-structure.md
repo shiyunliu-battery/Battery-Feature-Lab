@@ -61,31 +61,59 @@ Sources are kept apart: `gitt` (the rest voltages after each step), `low_rate` (
 branches where both exist) and `pulse_rest` (the rests before the pulses). The first present of that order is used
 for the slope and the fits; `--ocv-source` overrides it. Each is a `response.ocv_source` record.
 
-## Equivalent circuits
+## Equivalent circuit parameters
 
-Each pulse is a fit unit; where the rests between a block's pulses fall into two clearly separate groups (the longest at least 3 times the shortest) the pulses joined by the short rests are fitted together as one unit of at most 4.
-BFL fits a first- and a second-order Thevenin circuit with PyBOP (`pybamm.equivalent_circuit.Thevenin`, `pybop.Problem`
-with an RMSE cost, `SciPyMinimize`), from the relaxed state before the pulse, with the open-circuit voltage slope read
-from the state-of-charge basis. At most 40 units per file are evenly selected. The observed voltage step over the current step of a unit sets only the scale of the starting values and search
-bounds (0.01 to 3 times it); it is not reported, and every published resistance comes from the fit. Current edge knots are separate from the measured voltage targets.
+Only the parameters of a first- and a second-order Thevenin circuit are produced (`response.ecm_fit`,
+`response.ecm_summary`); there is no model to run. Each pulse is a fit unit; where the rests between a block's pulses
+fall into two clearly separate groups (the longest at least 3 times the shortest) the pulses joined by the short rests
+form one unit of at most 4. At most 40 units per file are evenly selected. Every record names its `method` and, when
+that is not the main one, its `fallback_reason`.
 
-An order is provided only when every parameter is determined: three starts agree; no value is at its bound; the rest
-before the pulse is at least 3 time constants and the window at least 2; the branch exceeds 3 times the voltage noise;
-the relative RMSE is at most 0.1; and, for the second order, the RMSE is at least 15 % below the first order's. An order
-that fails gets `not_computable` metrics, no stored value, and `not_provided_reasons` (for example
-`branch1:at_parameter_bound`, `branch2:rest_before_shorter_than_3_tau`, `no_gain_over_first_order`). The per-file
-`response.ecm_summary` counts units fitted and orders provided, with the reasons.
+**Main method, `relaxation_closed_form`** (no PyBOP, no random start), for a unit of one pulse that follows a rest:
+
+- `R0` is the voltage step at the first sample whose current is on the plateau (within 5 %, `ecm_plateau_tolerance`),
+  from the last rest sample, over the plateau current, less what the fitted branches charged by then. The latency of
+  that sample after the pulse began is recorded (`first_valid_latency_s`; 0 on most cyclers, which log about 0.1 s after
+  the step). `R0` is a short-time value of the pulse as measured, taken from a terminal voltage change over a current
+  change, and is reported as an ECM parameter, not as a resistance of the cell.
+- Each branch is read from the relaxation after the pulse: `v(s) = v_inf + sum_k b_k exp(-s / tau_k)` with
+  `b_k = I R_k (1 - exp(-T / tau_k))` for a pulse of duration `T` and current `I`, so `R_k = b_k / (I (1 - exp(-T / tau_k)))`
+  and `C_k = tau_k / R_k`. The linear terms are solved exactly on a grid of time constants and the result is refined by
+  least squares; the standard errors come from the covariance of that fit. The open-circuit voltage is constant in the
+  rest, so no OCV slope and no capacity are needed.
+
+**Alternative, `pybop_thevenin`**, only where the closed form cannot be applied: a chain of pulses (the second does not
+start from rest; `fallback_reason: multi_pulse_unit`), a window with too few finite samples, or a numerical failure of
+the closed form for the first order (`closed_form_failed: ...`). The unit is simulated from the relaxed state with
+`pybamm.equivalent_circuit.Thevenin` and fitted with `pybop.Problem` (RMSE cost, `SciPyMinimize`), from three starts,
+with the open-circuit voltage slope read from the state-of-charge basis. The observed voltage step over the current
+step of the unit sets only the scale of the starting values and search bounds (0.01 to 3 times it). `--ecm-fit pybop`
+asks for PyBOP alone (the closed form is then not run), `--ecm-fit closed_form` for the closed form alone (a chain is
+then not provided, with `multi_pulse_unit`). A closed-form result of "not determined" is final: it is not sent to PyBOP
+for a second opinion.
+
+An order is provided only when every parameter is determined: no value is at its bound; the rest before the pulse is at
+least 3 time constants and the relaxation window at least 2; the branch exceeds 3 times the voltage noise; the relative
+RMSE is at most 0.1; for the closed form, the relative standard errors are at most 0.25
+(`ecm_closed_form_max_relative_se`) and the first-sample latency plus one sample interval is at most 0.1 of the fastest
+time constant (`ecm_r0_latency_to_tau_max`); for PyBOP, the three starts agree; and, for the second order, the RMSE is
+at least 15 % below the first order's. An order that fails gets `not_computable` metrics, no stored value, and
+`not_provided_reasons` (for example `branch1:at_parameter_bound`, `branch2:rest_before_shorter_than_3_tau`,
+`R0:first_sample_latency_not_small_against_tau`, `no_gain_over_first_order`). The per-file `response.ecm_summary` counts
+units fitted and orders provided, the units by method and the fallback reasons.
 
 A parameter is the pulse's effective value for the window fitted. A first-order fit of data that need two time
 constants returns effective values, and over a window of about 50 s it cannot be told apart from a true first-order
-cell. These are not physical electrode parameters.
+cell. These are not physical electrode parameters. All thresholds are provisional and await domain review.
 
 ## Using it
 
 ```bash
 bfl analyze cell.parquet --output-dir out --nominal-capacity-ah 5 --voltage-limits-v 3.0 4.2
 bfl analyze cell.parquet --output-dir out --ecm-fit off          # structure and state of charge only
+bfl analyze cell.parquet --output-dir out --ecm-fit pybop        # the alternative method alone
 ```
 
-PyBOP is the optional `ecm` extra (`pip install "battery-feature-lab[ecm]"`); without it, the fit record says
-`pybop_not_importable` and nothing else changes. The `ecm` and `eis` extras do not install together.
+The main method needs no extra. PyBOP is the optional `ecm` extra (`pip install "battery-feature-lab[ecm]"`); without
+it, a unit that needs it (a chain of pulses) says `pybop_not_importable` and nothing else changes. The `ecm` and `eis`
+extras do not install together.
