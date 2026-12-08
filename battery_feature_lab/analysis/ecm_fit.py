@@ -430,7 +430,10 @@ def analyze_ecm(
     units = select_units(units, int(config.policy("ecm_max_fits")))
     segs = signal["segments"]
     capacity = soc_info.get("reference_capacity_ah")
-    capacity_measured = soc_info.get("status") == "anchored_by_measured_full_charge_and_discharge"
+    capacity_measured = soc_info.get("status") in (
+        "anchored_by_measured_full_charge_and_discharge",
+        "anchored_on_unverified_end_voltages",
+    )
     soc = soc_info["soc"]
     source = ocv.get(ocv_choice) if ocv_choice else None
     records: list[dict[str, Any]] = []
@@ -595,6 +598,7 @@ def _record(
                 )
     attributes["provided"] = provided
     attributes["not_provided_reasons"] = sorted(set(reasons))
+    unverified = bool(soc_info) and soc_info["status"] == "anchored_on_unverified_end_voltages"
     if soc_info is not None:
         attributes["soc_basis"] = soc_info["status"]
     return make_record(
@@ -619,8 +623,8 @@ def _record(
         },
         applicability_status="applicable" if provided else "not_computable",
         applicability_reasons=sorted(set(reasons)),
-        quality_status="ok" if provided else "warning",
-        quality_flags=sorted(set(reasons)),
+        quality_status="warning" if (not provided or unverified) else "ok",
+        quality_flags=sorted(set(reasons) | ({"soc_basis_cutoffs_not_verified"} if unverified else set())),
         interpretation_limits=limits,
     )
 

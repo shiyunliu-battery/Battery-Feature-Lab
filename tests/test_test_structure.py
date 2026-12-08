@@ -129,6 +129,16 @@ def test_undeclared_limits_are_inferred_only_when_runs_repeat():
     assert limits["basis"] == "not_verified"
 
 
+def test_anchors_on_end_voltages_that_nothing_confirms_are_named_as_such():
+    config = AnalysisConfig(rest_current_threshold_a=1e-3)  # no limits declared, no repeated large runs
+    _, _, limits, basis = structure(syn.hppc_file(soc_levels=1), config)
+    assert limits["basis"] == "not_verified"
+    assert basis["status"] == "anchored_on_unverified_end_voltages"
+    assert "cutoff_voltage_not_verified" in basis["reasons"]
+    _, _, limits, basis = structure(syn.hppc_file(soc_levels=1))
+    assert basis["status"] == "anchored_by_measured_full_charge_and_discharge"
+
+
 def test_gitt_is_found_and_its_steps_are_not_pulses():
     signal, _, _, basis = structure(syn.gitt_file())
     pulses = ts.find_pulses(signal, basis["reference_capacity_ah"], CONFIG)

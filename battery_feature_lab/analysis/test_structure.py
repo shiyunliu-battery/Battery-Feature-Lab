@@ -269,7 +269,16 @@ def soc_basis(
     if limits.get("upper_v") is None or limits.get("lower_v") is None:
         reasons.append("no_voltage_limits")
     if intervals:
-        status = "anchored_by_measured_full_charge_and_discharge"
+        # The end voltage of a run that sets its own limit proves nothing: without declared limits, or
+        # end voltages that repeat across large runs, the anchors rest on unverified cutoffs and the
+        # status says so.
+        status = (
+            "anchored_by_measured_full_charge_and_discharge"
+            if limits["basis"] != "not_verified"
+            else "anchored_on_unverified_end_voltages"
+        )
+        if status != "anchored_by_measured_full_charge_and_discharge":
+            reasons.append("cutoff_voltage_not_verified")
         for iv in intervals:
             lo, hi = iv["start_index"], iv["end_index"]
             span = q[hi] - q[lo]

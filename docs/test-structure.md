@@ -52,7 +52,10 @@ the capacity and the state of charge built on it are then a doubtful basis, and 
 Whether an end voltage is the cell's cutoff is decided from the limits given (`voltage_limits_v`, or
 `--voltage-limits-v LOWER UPPER`) with a tolerance of 0.02 V. Without limits they are inferred only when at least two
 large runs end at the same voltage; otherwise the record says `not verified` and no run anchors the scale
-(`operation.soc_basis`, `cutoff_confirmation`).
+(`operation.soc_basis`, `cutoff_confirmation`). The end voltage of a run that sets its own limit proves nothing, so when
+the limits are neither declared nor repeated the anchors are still placed, from the ends of the large runs, but the
+status is `anchored_on_unverified_end_voltages`, the record carries the flag `cutoff_voltage_not_verified`, and every
+fit built on that basis carries `soc_basis_cutoffs_not_verified`. Declare the limits to remove the doubt.
 
 ## Open-circuit voltage
 
