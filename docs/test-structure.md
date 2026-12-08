@@ -66,8 +66,8 @@ for the slope and the fits; `--ocv-source` overrides it. Each is a `response.ocv
 Each pulse is a fit unit; where the rests between a block's pulses fall into two clearly separate groups (the longest at least 3 times the shortest) the pulses joined by the short rests are fitted together as one unit of at most 4.
 BFL fits a first- and a second-order Thevenin circuit with PyBOP (`pybamm.equivalent_circuit.Thevenin`, `pybop.Problem`
 with an RMSE cost, `SciPyMinimize`), from the relaxed state before the pulse, with the open-circuit voltage slope read
-from the state-of-charge basis. At most 40 units per file are evenly selected. The first-pulse ΔV/ΔI sets search bounds. Published resistance
-comes from the fit. Current edge knots are separate from the measured voltage targets.
+from the state-of-charge basis. At most 40 units per file are evenly selected. The observed voltage step over the current step of a unit sets only the scale of the starting values and search
+bounds (0.01 to 3 times it); it is not reported, and every published resistance comes from the fit. Current edge knots are separate from the measured voltage targets.
 
 An order is provided only when every parameter is determined: three starts agree; no value is at its bound; the rest
 before the pulse is at least 3 time constants and the window at least 2; the branch exceeds 3 times the voltage noise;

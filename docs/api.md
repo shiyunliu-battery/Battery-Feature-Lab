@@ -35,7 +35,6 @@ bfl.analyze(
     declared_protocol_name=None,
     formation_cycles_to_exclude=1,
     reference_window_size=4,
-    pulse_resistance_times_s=(10.0,),
     relaxation_checkpoints_s=(10.0, 30.0, 60.0, 300.0, 600.0, 1800.0),
     voltage_column=None,
     temperature_column=None,
@@ -59,11 +58,10 @@ six-file write contract.
 | `declared_protocol_name` | `str | None` | Caller declaration. BFL never infers a named protocol. |
 | `formation_cycles_to_exclude` | `int` | Number of earliest source cycle IDs excluded before evolution filtering. |
 | `reference_window_size` | `int` | Maximum complete comparable cycles in the capacity reference median. |
-| `pulse_resistance_times_s` | `tuple[float, ...]` | Positive PyProBE pulse response times. |
 | `relaxation_checkpoints_s` | `tuple[float, ...]` | Positive, unique rest-response checkpoints. |
 | `voltage_column` | `str | None` | Exact provider-output column selected as analysis voltage. Does not alter normalized data. |
 | `temperature_column` | `str | None` | Exact provider-output column selected as analysis temperature. Does not alter normalized data. |
-| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.3` defaults. |
+| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.4` defaults. |
 
 Non-finite numbers, invalid ranges, empty channel names, unknown adapters, and unknown policy keys fail
 before analysis. Effective configuration is stored in `analysis_evidence.json` and contributes to the
@@ -109,7 +107,7 @@ sampling frequency.
 | Available capability | Added analysis |
 |---|---|
 | time + current | phases, current-shape modes, duration-weighted exposure, Ah throughput, current-squared exposure |
-| + voltage | power/energy, current-step response, paired profiles, eligible PyProBE analyses |
+| + voltage | power/energy, paired profiles, eligible PyProBE analyses |
 | + temperature | thermal envelope and temperature-conditioned response |
 | + source/joined cycle ID | structurally gated cycle/evolution analysis |
 | + capacity reference | C-rate and grounded SOC-dependent provider paths |
@@ -196,7 +194,6 @@ Common options:
 --temperature-column TEXT
 --formation-cycles-to-exclude INTEGER
 --reference-window-size INTEGER
---pulse-resistance-time-s FLOAT       # repeatable
 --relaxation-checkpoint-s FLOAT       # repeatable
 ```
 
@@ -225,15 +222,19 @@ response.rest_and_thermal
 response.relaxation_signature
 response.directional_energy_summary
 response.capacity_aligned_profile
-response.current_step
-response.current_step_summary
-response.pulse_resistance
+operation.pulse_block
+operation.gitt
+operation.low_rate_run
+operation.soc_basis
+response.ocv_source
+response.ecm_fit
+response.ecm_summary
 response.ica_curve
 response.dva_curve
 evolution.capacity
 ```
 
-Operation mode vocabulary is closed: `constant_current_like`, `constant_voltage_like`, `pulse_like`,
+Operation mode vocabulary is closed: `constant_current_like`, `constant_voltage_like`,
 `dynamic_current`, and `unmatched`.
 
 ### Phase segment records
@@ -310,8 +311,8 @@ equilibrium; it does not say how far from equilibrium.
 
 ## Scientific limits exposed by the API
 
-- Local current-step resistance is an apparent terminal `delta-V/delta-I`, not intrinsic resistance
-  or SOH.
+- Resistances come from equivalent-circuit fits of each pulse and are model parameters of the fitted circuit,
+  not intrinsic resistance or SOH; a terminal `delta-V/delta-I` is not reported.
 - Relaxation is finite terminal-voltage recovery, not equilibrium OCV.
 - Capacity-aligned coordinates are not SOC unless explicitly grounded.
 - Evolution requires source/joined cycle identity, structural completeness, and comparable operation:

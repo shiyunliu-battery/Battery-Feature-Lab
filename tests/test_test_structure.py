@@ -206,6 +206,22 @@ def test_policy_names_are_validated():
     assert np.isclose(CONFIG.policy("pulse_max_capacity_fraction"), 0.05)
 
 
+@pytest.mark.parametrize(
+    "removed",
+    [
+        "current_step_pulse_max_s",
+        "current_step_rest_min_s",
+        "mode_pulse_max_duration_s",
+        "mode_adjacent_rest_min_s",
+    ],
+)
+def test_fixed_pulse_duration_policies_no_longer_exist(removed):
+    with pytest.raises(ValueError):
+        AnalysisConfig(analysis_policy={removed: 60.0})
+    with pytest.raises(TypeError):
+        AnalysisConfig(pulse_resistance_times_s=(10.0,))
+
+
 def test_small_titration_steps_take_precedence_over_generic_pulses():
     rec = syn.Recorder()
     rec.step(180, 0.0, 1.0)

@@ -383,7 +383,7 @@ def find_pulses(
     segs = signal["segments"]
     capacity = reference_capacity_ah
     max_fraction = config.policy("pulse_max_capacity_fraction")
-    plateau_cv_max = config.policy("current_step_plateau_cv_max")
+    plateau_cv_max = config.policy("step_plateau_cv_max")
     min_samples = int(config.policy("pulse_min_samples"))
     min_group = int(config.policy("pulse_min_group_size"))
     duration_tol = config.policy("pulse_duration_relative_tolerance")
@@ -485,7 +485,7 @@ def find_gitt(
     pulse_fraction = config.policy("pulse_max_capacity_fraction")
     overlap_rest = config.policy("gitt_overlap_min_rest_to_step_ratio")
     overlap_rate = config.policy("gitt_overlap_max_c_rate")
-    plateau_cv = config.policy("current_step_plateau_cv_max")
+    plateau_cv = config.policy("step_plateau_cv_max")
     candidates = []
     for index, seg in enumerate(segs[:-1]):
         if seg["phase"] not in ACTIVE or seg["has_time_gap"] or index == 0:

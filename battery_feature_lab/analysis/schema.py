@@ -13,7 +13,7 @@ SCHEMA_VERSION = "bfl.analysis/0.1"
 SUMMARY_SCHEMA_VERSION = "bfl.summary/0.1"
 METADATA_SCHEMA_VERSION = "bfl.metadata/0.1"
 VALIDATION_SCHEMA_VERSION = "bfl.validation/0.1"
-ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.3"
+ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.4"
 DEFAULT_RELAXATION_CHECKPOINTS_S = (10.0, 30.0, 60.0, 300.0, 600.0, 1800.0)
 
 
@@ -31,21 +31,9 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "mode_min_samples": 3.0,
     "mode_taper_absolute_noise_a": 1e-5,
     "mode_taper_relative_noise_fraction": 0.001,
-    "mode_pulse_max_duration_s": 60.0,
-    "mode_adjacent_rest_min_s": 60.0,
     "mode_dominant_classified_fraction_min": 0.5,
     "directional_balance_min": 0.95,
-    "current_step_rest_min_s": 60.0,
-    "current_step_pulse_max_s": 60.0,
-    "current_step_baseline_window_s": 30.0,
-    "current_step_min_samples": 3.0,
-    "current_step_min_delta_current_a": 0.01,
-    "current_step_delta_current_noise_multiplier": 10.0,
-    "current_step_baseline_rest_fraction_min": 0.95,
-    "current_step_plateau_cv_max": 0.05,
-    "current_step_plateau_match_relative_tolerance": 0.05,
-    "current_step_high_confidence_cv_max": 0.02,
-    "current_step_summary_min_count": 3.0,
+    "step_plateau_cv_max": 0.05,
     "relaxation_summary_min_count": 3.0,
     "relaxation_end_window_s": 600.0,
     "relaxation_end_window_min_samples": 3.0,
@@ -128,7 +116,6 @@ class AnalysisConfig:
     declared_protocol_name: str | None = None
     formation_cycles_to_exclude: int = 1
     reference_window_size: int = 4
-    pulse_resistance_times_s: tuple[float, ...] = (10.0,)
     relaxation_checkpoints_s: tuple[float, ...] = DEFAULT_RELAXATION_CHECKPOINTS_S
     voltage_column: str | None = None
     temperature_column: str | None = None
@@ -160,8 +147,6 @@ class AnalysisConfig:
             "diagnostic_min_samples",
             "diagnostic_peak_minimum_distance_points",
             "mode_min_samples",
-            "current_step_min_samples",
-            "current_step_summary_min_count",
             "relaxation_summary_min_count",
             "relaxation_end_window_min_samples",
             "curve_max_points",
@@ -181,10 +166,7 @@ class AnalysisConfig:
             "mode_taper_relative_noise_fraction",
             "mode_dominant_classified_fraction_min",
             "directional_balance_min",
-            "current_step_baseline_rest_fraction_min",
-            "current_step_plateau_cv_max",
-            "current_step_plateau_match_relative_tolerance",
-            "current_step_high_confidence_cv_max",
+            "step_plateau_cv_max",
             "evolution_discharge_current_relative_tolerance",
             "profile_finite_coverage_min",
             "profile_direction_consistency_min",
@@ -228,11 +210,6 @@ class AnalysisConfig:
             object.__setattr__(self, "voltage_limits_v", tuple(sorted(limits)))
         object.__setattr__(
             self,
-            "pulse_resistance_times_s",
-            tuple(sorted({float(value) for value in self.pulse_resistance_times_s})),
-        )
-        object.__setattr__(
-            self,
             "relaxation_checkpoints_s",
             tuple(sorted({float(value) for value in self.relaxation_checkpoints_s})),
         )
@@ -245,19 +222,11 @@ class AnalysisConfig:
             raise ValueError("formation_cycles_to_exclude must be non-negative")
         if self.reference_window_size < 1:
             raise ValueError("reference_window_size must be at least one")
-        if not self.pulse_resistance_times_s or any(
-            not math.isfinite(value) or value <= 0
-            for value in self.pulse_resistance_times_s
-        ):
-            raise ValueError("pulse_resistance_times_s values must be finite and positive")
         if not self.relaxation_checkpoints_s or any(
             not math.isfinite(value) or value <= 0
             for value in self.relaxation_checkpoints_s
         ):
             raise ValueError("relaxation_checkpoints_s values must be finite and positive")
-        pulse_labels = [seconds_label(value) for value in self.pulse_resistance_times_s]
-        if len(pulse_labels) != len(set(pulse_labels)):
-            raise ValueError("pulse_resistance_times_s values must have unique key labels")
         checkpoint_labels = [seconds_label(value) for value in self.relaxation_checkpoints_s]
         if len(checkpoint_labels) != len(set(checkpoint_labels)):
             raise ValueError("relaxation_checkpoints_s values must have unique key labels")

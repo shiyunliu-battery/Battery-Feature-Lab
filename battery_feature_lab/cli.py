@@ -58,12 +58,6 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--formation-cycles-to-exclude", type=int, default=1)
     command.add_argument("--reference-window-size", type=int, default=4)
     command.add_argument(
-        "--pulse-resistance-time-s",
-        type=float,
-        action="append",
-        dest="pulse_resistance_times_s",
-    )
-    command.add_argument(
         "--relaxation-checkpoint-s",
         type=float,
         action="append",
@@ -111,7 +105,6 @@ def main(argv: list[str] | None = None) -> int:
         declared_protocol_name=args.declared_protocol_name,
         formation_cycles_to_exclude=args.formation_cycles_to_exclude,
         reference_window_size=args.reference_window_size,
-        pulse_resistance_times_s=tuple(args.pulse_resistance_times_s or (10.0,)),
         relaxation_checkpoints_s=tuple(
             args.relaxation_checkpoints_s or (10.0, 30.0, 60.0, 300.0, 600.0, 1800.0)
         ),

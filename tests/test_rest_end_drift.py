@@ -79,7 +79,7 @@ def test_end_drift_is_the_slope_over_the_final_window(monkeypatch) -> None:
     assert record["method"]["name"] == "rest_filter_with_interval_descriptors_v2"
     parameters = record["method"]["parameters"]
     assert parameters["end_window_s"] == 600.0 and parameters["end_window_min_samples"] == 3
-    assert parameters["analysis_policy_version"] == ANALYSIS_POLICY_VERSION == "bfl.analysis-policy/0.3"
+    assert parameters["analysis_policy_version"] == ANALYSIS_POLICY_VERSION == "bfl.analysis-policy/0.4"
 
 
 def test_uncounted_wall_time_inside_the_rest_is_measured_and_flagged(monkeypatch) -> None:
