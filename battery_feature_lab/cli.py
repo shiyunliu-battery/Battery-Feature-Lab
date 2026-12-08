@@ -46,9 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     command.add_argument(
         "--ecm-fit",
-        choices=("auto", "off"),
+        choices=("auto", "pybop", "off"),
         default="auto",
-        help="Fit first- and second-order equivalent circuits to pulse tests with PyBOP (needs the ecm extra).",
+        help="Fit circuits from pulse and relaxation data. PyBOP is an optional backend (the ecm extra).",
     )
     command.add_argument(
         "--ocv-source",

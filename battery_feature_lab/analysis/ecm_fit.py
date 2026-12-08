@@ -1,9 +1,10 @@
-"""First- and second-order equivalent-circuit fits of pulse tests with PyBOP.
+"""First- and second-order equivalent-circuit fits of pulse tests.
 
 A *fit unit* is one pulse, or a short chain of pulses separated only by short rests (a discharge and
-a charge pulse, say), together with the rests around it. The unit is simulated from a relaxed state
-with a Thevenin model (``pybamm.equivalent_circuit.Thevenin``) and its resistances and capacitances
-are fitted to the measured voltage with several starts. A parameter is *provided* only when the data
+a charge pulse, say), together with the rests around it. For a single pulse the default uses the
+closed-form Thevenin voltage response and recovery from a relaxed state. When supported by the
+sampling, a separately calculated 0.1 s DC resistance constrains the loaded response. PyBOP
+handles chained units, solver failures and explicit PyBOP requests. A parameter is *provided* only when the data
 support it; otherwise the metric is ``not_computable`` and the reason is recorded. No fitted value
 of a rejected order is written anywhere.
 
@@ -19,10 +20,18 @@ Policy (all in ``DEFAULT_ANALYSIS_POLICY``, all awaiting domain review):
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+from scipy import __version__ as scipy_version
 
+from battery_feature_lab.analysis.pulse_ecm import (
+    HPPC_REFERENCE,
+    fit_pulse_once,
+    pulse_checkpoint,
+    rectangular_window,
+)
 from battery_feature_lab.analysis.schema import AnalysisConfig, make_record, metric
 
 R_RANGE = (0.01, 3.0)  # bounds of each resistance, as multiples of the total resistance of the unit
@@ -123,7 +132,8 @@ def _unit_window(signal: dict[str, Any], unit: dict[str, Any], post_cap_s: float
     drive_i = np.r_[iw[drive], iw[edges - 1]]
     order = np.argsort(drive_t)
     return {
-        "t": tw[selected] - tw[0], "v": vw[selected],
+        "t": tw[selected] - tw[0], "v": vw[selected], "i": iw[selected],
+        "t_origin": float(tw[0]),
         "solver_stops": tw[np.union1d(edges, [0, tw.size - 1])] - tw[0],
         "drive_t": drive_t[order] - tw[0], "drive_i": drive_i[order],
         "sample_interval_s": float(np.median(np.diff(tw))),
@@ -280,6 +290,7 @@ def fit_order(
     rest_before_s: float,
     plateau_current_a: float,
     config: AnalysisConfig,
+    fit_once: Callable[..., dict[str, float]] = _fit_once,
 ) -> dict[str, Any]:
     """Fit one order from several starts and judge every parameter. Returns raw diagnostics."""
 
@@ -291,7 +302,7 @@ def fit_order(
         for start in starts:
             try:
                 fits.append(
-                    _fit_once(
+                    fit_once(
                         window, n_rc, start, bounds, capacity_ah, slope_v_per_soc, temperature_c
                     )
                 )
@@ -407,26 +418,6 @@ def analyze_ecm(
     blocks = pulse_structure["blocks"]
     if not blocks:
         return []
-    ok, why = pybop_available()
-    if not ok:
-        return [
-            make_record(
-                record_id="response.ecm_fit:unavailable",
-                record_type="response.ecm_fit",
-                cell_id=cell_id,
-                cycle_scope="file",
-                source_intervals=[],
-                provider="PyBOP",
-                method_name="thevenin_pulse_fit",
-                provider_version="not installed",
-                applicability_status="not_computable",
-                applicability_reasons=["pybop_not_importable"],
-                quality_status="warning",
-                quality_flags=[why or "pybop_not_importable"],
-                interpretation_limits=base_limits,
-            )
-        ]
-    versions = pybop_versions()
     units = build_units(signal, blocks)
     total_units = len(units)
     units = select_units(units, int(config.policy("ecm_max_fits")))
@@ -439,6 +430,8 @@ def analyze_ecm(
     soc = soc_info["soc"]
     source = ocv.get(ocv_choice) if ocv_choice else None
     records: list[dict[str, Any]] = []
+    pybop_check: tuple[bool, str | None] | None = None
+    pybop_version_info: dict[str, str] = {}
     for number, unit in enumerate(units, start=1):
         first, last = unit["pulses"][0], unit["pulses"][-1]
         window = _unit_window(signal, unit, post_cap_s=600.0)
@@ -468,6 +461,9 @@ def analyze_ecm(
             }
             for p in unit["pulses"]
         ]
+        dcir = pulse_checkpoint(signal, first, rest_current_threshold_a=config.rest_current_threshold_a)
+        try_pulse = config.ecm_fit == "auto" and len(unit["pulses"]) == 1
+        versions = {"scipy": scipy_version} if try_pulse else {}
         if window is None:
             for order in (1, 2):
                 records.append(
@@ -477,6 +473,7 @@ def analyze_ecm(
                         not_provided=["too_few_finite_samples_in_the_window"],
                         ocv_choice=ocv_choice, capacity=capacity, rest_before=rest_before,
                         total_units=total_units, fitted_units=len(units), soc_info=soc_info,
+                        dcir=dcir,
                     )
                 )
             continue
@@ -484,8 +481,6 @@ def analyze_ecm(
         plateau = max(abs(p["current_a"]) for p in unit["pulses"])
         # Total resistance of the first pulse: voltage change over the pulse divided by its current.
         r_total = abs(float(signal["v"][first["end"] - 1]) - v_pre) / abs(first["current_a"])
-        dt = window["sample_interval_s"]
-        t_obs = float(window["t"][-1])
         notes: list[str] = []
         usable_slope = slope is not None and capacity is not None and capacity_measured
         if slope is None:
@@ -493,30 +488,63 @@ def analyze_ecm(
         if capacity is not None and not capacity_measured:
             notes.append("capacity_not_measured")
         temp = _temperature_c(signal, first["start"])
-        fits: dict[int, dict[str, Any]] = {}
-        for order in (1, 2):
-            fits[order] = fit_order(
-                window,
-                order,
-                r_total=max(r_total, 1e-9),
-                dt=dt,
-                t_obs=t_obs,
-                capacity_ah=float(capacity or 1.0),
-                slope_v_per_soc=float(slope if usable_slope else 0.0),
-                temperature_c=temp,
-                rest_before_s=rest_before,
-                plateau_current_a=plateau,
-                config=config,
-            )
+        fit_options = {
+            "r_total": max(r_total, 1e-9),
+            "capacity_ah": float(capacity or 1.0),
+            "slope_v_per_soc": float(slope if usable_slope else 0.0),
+            "temperature_c": temp,
+            "rest_before_s": rest_before,
+            "plateau_current_a": plateau,
+            "config": config,
+        }
+        fits = None
+        fit_window = window
+        fallback_reason = None
+        unavailable: list[str] = []
+        if try_pulse:
+            fit_window = rectangular_window(signal, first, window, dcir[0])
+            fits = {
+                order: fit_order(
+                    fit_window, order, dt=fit_window["sample_interval_s"],
+                    t_obs=float(fit_window["pulse_elapsed_s"][-1]), fit_once=fit_pulse_once,
+                    **fit_options,
+                )
+                for order in (1, 2)
+            }
+            if all(fit["failed"] for fit in fits.values()):
+                fallback_reason = "pulse_optimiser_failed"
+        elif config.ecm_fit == "auto":
+            fallback_reason = "chained_pulse_unit"
+
+        if fits is None or fallback_reason:
+            if pybop_check is None:
+                pybop_check = pybop_available()
+                if pybop_check[0]:
+                    pybop_version_info = pybop_versions()
+            if pybop_check[0]:
+                versions = pybop_version_info
+                fit_window = window
+                fits = {
+                    order: fit_order(
+                        window, order, dt=window["sample_interval_s"],
+                        t_obs=float(window["t"][-1]), **fit_options,
+                    )
+                    for order in (1, 2)
+                }
+            elif fits is None:
+                unavailable.append("pybop_not_importable")
+            elif fallback_reason:
+                notes.append("pybop_not_importable_for_fallback")
         delta_v = max(abs(float(np.max(window["v"]) - np.min(window["v"]))), 1e-6)
         for order in (1, 2):
             records.append(
                 _record(
-                    cell_id, unit_id, unit, order, interval, pulses, soc_start, window,
+                    cell_id, unit_id, unit, order, interval, pulses, soc_start, fit_window,
                     fits, versions, config, base_limits, notes=notes, delta_v=delta_v,
                     ocv_choice=ocv_choice, slope=slope if usable_slope else None, capacity=capacity,
                     rest_before=rest_before, total_units=total_units, fitted_units=len(units),
-                    soc_info=soc_info,
+                    soc_info=soc_info, dcir=dcir, fallback_reason=fallback_reason,
+                    not_provided=unavailable,
                 )
             )
     return records
@@ -530,7 +558,7 @@ def _record(
     cell_id, unit_id, unit, order, interval, pulses, soc_start, window, fits, versions, config,
     limits, *, not_provided=None, notes=None, delta_v=None, ocv_choice=None, slope=None,
     capacity=None, rest_before=None, total_units=None, fitted_units=None,
-    soc_info=None,
+    soc_info=None, dcir=(None, None), fallback_reason=None,
 ):
     reasons: list[str] = list(not_provided or [])
     metrics: dict[str, dict[str, Any]] = {}
@@ -548,6 +576,20 @@ def _record(
         "units_fitted": fitted_units,
         "notes": list(notes or []),
     }
+    measured, dcir_reason = dcir
+    metrics["r_dc_0_1s"] = (
+        metric(measured["value_ohm"], "Ohm") if measured
+        else metric(None, "Ohm", status="not_computable", reason=dcir_reason)
+    )
+    if measured:
+        attributes["dc_resistance_checkpoint"] = {k: v for k, v in measured.items() if k != "value_ohm"}
+    if fallback_reason:
+        attributes["fallback_reason"] = fallback_reason
+    analytic = "scipy" in versions
+    if analytic and window is not None:
+        for key in ("pulse_clock", "rest_clock"):
+            attributes[key] = window[key]
+        attributes["dc_resistance_used_as_anchor"] = measured is not None
     names = ["r0"] + [f"{p}{k}" for k in range(1, order + 1) for p in ("r", "tau", "c")]
     units_of = {"r": "Ohm", "tau": "s", "c": "F"}
     provided = False
@@ -604,6 +646,8 @@ def _record(
     attributes["provided"] = provided
     attributes["not_provided_reasons"] = sorted(set(reasons))
     quality_flags = set(reasons)
+    if analytic and window is not None and window["pulse_clock"] == "first_current_sample":
+        quality_flags.add("pulse_onset_from_first_current_sample")
     if any(p.get("termination") == "unknown" for p in pulses):
         quality_flags.add("pulse_termination_unverified")
     if soc_info is not None:
@@ -620,9 +664,17 @@ def _record(
         source_intervals=[interval],
         attributes=attributes,
         metrics=metrics,
-        provider="PyBOP",
-        method_name=f"thevenin_{order}rc_pulse_fit",
-        provider_version=f"pybop {versions['pybop']}, pybamm {versions['pybamm']}",
+        provider="SciPy" if analytic else "PyBOP",
+        method_name=(
+            f"thevenin_{order}rc_pulse_relaxation_fit" if analytic
+            else f"thevenin_{order}rc_pulse_fit"
+        ),
+        provider_version=(
+            versions["scipy"] if analytic
+            else f"pybop {versions['pybop']}, pybamm {versions['pybamm']}" if versions
+            else "not evaluated"
+        ),
+        references=[HPPC_REFERENCE],
         parameters={
             k: config.policy(k)
             for k in (
@@ -660,6 +712,7 @@ def ecm_summary_record(records: list[dict[str, Any]], *, cell_id: str, config: A
                 "block": a["block"],
                 "order": order,
                 "provided": a["provided"],
+                "provider": r["method"]["provider"],
                 "soc_start": a["soc_start"],
                 "pulses": a["pulses"],
                 "rest_before_s": a.get("rest_before_s"),
@@ -690,8 +743,8 @@ def ecm_summary_record(records: list[dict[str, Any]], *, cell_id: str, config: A
             "not_provided_reasons_order2": dict(sorted(reasons[2].items())),
             "fits": rows,
             "how_to_read": (
-                "provided=false means the order is not supported by this unit's data; no value of a "
-                "rejected order is stored. The values of a provided order are effective for the "
+                "provided=false means the fitted parameters are unavailable. The 0.1 s DC measurement "
+                "is evaluated independently. The values of a provided order are effective for the "
                 "unit's window and do not describe slower processes than the window shows."
             ),
         },

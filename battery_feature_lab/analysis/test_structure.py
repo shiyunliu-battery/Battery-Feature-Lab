@@ -41,7 +41,13 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
     dt[dt < 0] = 0.0
     finite_dt = dt[dt > 0]
     dt_median = float(np.median(finite_dt)) if finite_dt.size else 0.0
-    phases = _phase_segments(frame, config.rest_current_threshold_a)
+    phase_frame = frame
+    # BaSyTec logs the new command at the edge, sometimes before the first loaded sample.
+    if {"raw:t-Step[s]", "raw:Command"} <= set(frame.columns) and not (
+        {"step_type", "raw:Step Type"} & set(frame.columns)
+    ):
+        phase_frame = frame.with_columns(pl.col("raw:Command").alias("step_type"))
+    phases = _phase_segments(phase_frame, config.rest_current_threshold_a)
     # The current of the last sample of a charge or discharge run is held for the usual sample interval
     # of that run, not across the gap to the next sample: rests are often logged much more slowly than
     # steps (60 s against 10 s), and holding a 1.5 A step current over such a gap adds 25 mAh per step.
@@ -121,6 +127,10 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
         "t": t,
         "i": current,
         "v": voltage,
+        "step_clocks": {
+            name: frame[name].cast(pl.Float64, strict=False).to_numpy()
+            for name in ("step_time_s", "raw:t-Step[s]") if name in frame.columns
+        },
         "q_signed": q_signed,
         "q_abs": q_abs,
         "dt_median_s": dt_median,
@@ -412,6 +422,8 @@ def find_pulses(
             reasons.append("not_followed_by_rest")
         if seg["samples"] < min_samples:
             reasons.append("fewer_samples_than_policy")
+        if seg["current_a"] * (1 if seg["phase"] == "charge" else -1) <= config.rest_current_threshold_a:
+            reasons.append("current_plateau_disagrees_with_pulse_direction")
         if seg["has_time_gap"]:
             reasons.append("time_gap_inside_the_step")
         if not np.isfinite(seg["current_cv"]) or seg["current_cv"] > plateau_cv_max:

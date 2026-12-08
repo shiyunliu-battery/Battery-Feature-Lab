@@ -156,8 +156,8 @@ metadata.
 - Operation labels are limited to `constant_current_like`, `constant_voltage_like`, `dynamic_current`, and
   `unmatched`. BFL does not infer a named protocol. Pulse and GITT tests are found from the data in
   `operation.pulse_block` and `operation.gitt` (no fixed pulse duration), not from a segment label.
-- Resistances come only from equivalent-circuit fits (`response.ecm_fit`); a terminal `delta-V/delta-I` is
-  not reported, because it is an apparent response and not intrinsic resistance or SOH.
+- `response.ecm_fit` contains fitted Thevenin parameters and a separate 0.1 s DC pulse resistance
+  when the instrument samples support it. The DC measurement includes early polarization.
 - Relaxation checkpoints are terminal-voltage recovery, not equilibrium OCV.
 - A capacity-aligned coordinate is not SOC unless an explicit reference establishes it.
 - Capacity evolution requires source or joined cycle identity, structural completeness, and a

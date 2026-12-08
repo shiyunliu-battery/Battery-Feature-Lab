@@ -23,7 +23,7 @@ from battery_feature_lab.analysis.summary import compile_summary
 from battery_feature_lab.analysis.test_records import analyze_test_structure
 from battery_feature_lab.analysis.writer import validate_payload
 
-CONFIG = AnalysisConfig(rest_current_threshold_a=1e-3, voltage_limits_v=(3.0, 4.2))
+CONFIG = AnalysisConfig(rest_current_threshold_a=1e-3, voltage_limits_v=(3.0, 4.2), ecm_fit="pybop")
 PARAMETERS = {1: ("r0", "r1", "tau1"), 2: ("r0", "r1", "tau1", "r2", "tau2")}
 
 

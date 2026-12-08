@@ -199,8 +199,8 @@ class AnalysisConfig:
         object.__setattr__(self, "analysis_policy", policy)
         if self.input_adapter not in {"auto", "bds", "bdf"}:
             raise ValueError("input_adapter must be one of: auto, bds, bdf")
-        if self.ecm_fit not in {"auto", "off"}:
-            raise ValueError("ecm_fit must be one of: auto, off")
+        if self.ecm_fit not in {"auto", "pybop", "off"}:
+            raise ValueError("ecm_fit must be one of: auto, pybop, off")
         if self.ocv_source not in {None, "gitt", "low_rate", "pulse_rest"}:
             raise ValueError("ocv_source must be one of: gitt, low_rate, pulse_rest")
         if self.voltage_limits_v is not None:

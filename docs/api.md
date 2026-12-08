@@ -311,8 +311,9 @@ equilibrium; it does not say how far from equilibrium.
 
 ## Scientific limits exposed by the API
 
-- Resistances come from equivalent-circuit fits of each pulse and are model parameters of the fitted circuit,
-  not intrinsic resistance or SOH; a terminal `delta-V/delta-I` is not reported.
+- The ECM output gives effective circuit parameters and the separate, finite-time observation
+  `r_dc_0_1s`. `dc_resistance_checkpoint` records the baseline and samples used.
+  See [test structure](test-structure.md#equivalent-circuits) for the fit modes.
 - Relaxation is finite terminal-voltage recovery, not equilibrium OCV.
 - Capacity-aligned coordinates are not SOC unless explicitly grounded.
 - Evolution requires source/joined cycle identity, structural completeness, and comparable operation:

@@ -15,14 +15,16 @@
   follow each other.
 - Open-circuit voltage sources kept apart (`response.ocv_source`: `gitt`, `low_rate`, `pulse_rest`;
   `ocv_source` / `--ocv-source` picks one).
-- First- and second-order equivalent-circuit fits of each pulse with PyBOP (`response.ecm_fit`,
-  `response.ecm_summary`; optional `ecm` extra, `ecm_fit="off"` / `--ecm-fit off`). An order is provided only when
-  every parameter is determined; otherwise it has no stored value and carries its reasons.
+- Fit first- and second-order Thevenin circuits from the pulse and recovery by default
+  (`response.ecm_fit`, `response.ecm_summary`). The step-timed `r_dc_0_1s` measurement follows
+  Naylor Marlow, Chen and Wu's HPPC interpolation and constrains the fit where supported.
+  PyBOP is available as a fallback and with `--ecm-fit pybop` through the optional `ecm` extra.
+  An order carries fitted values only when the data support its parameters.
 - Retain measured voltage targets separately from the simulation current input. Mark inferred SOC windows and
   ambiguous pulse termination so downstream consumers can distinguish their evidence. The detection thresholds
   are provisional.
-- Removed (breaking; `bfl.analysis-policy/0.4`): everything that took a resistance from a terminal voltage change
-  over a current change or fixed a pulse duration. `response.current_step`, `response.current_step_summary` and
+- Removed (breaking; `bfl.analysis-policy/0.4`): the earlier fixed-duration pulse paths.
+  `response.current_step`, `response.current_step_summary` and
   `response.pulse_resistance` (PyProBE `pulsing.get_resistances`) are no longer written, `apparent_dc_resistance_*`
   metrics are gone, and so are `analyze_current_steps`, `analyze_current_step_summary`, `analyze_pulses`,
   `AnalysisConfig.pulse_resistance_times_s` / `analyze(pulse_resistance_times_s=...)` / `--pulse-resistance-time-s`,
@@ -30,9 +32,8 @@
   `mode_adjacent_rest_min_s`, and the operation mode `pulse_like` (a segment of at most 60 s beside a rest of at
   least 60 s); such segments are `constant_current_like` or `dynamic_current` as their current says, and a pulse test
   is found only by `operation.pulse_block`. `current_step_plateau_cv_max` is now `step_plateau_cv_max` (it only
-  defines a constant-current plateau for the test-structure search). Resistances come from the equivalent-circuit
-  fits alone; the observed step in voltage over current of a unit only sets the scale of the fit's starting values
-  and bounds and is not reported. Evidence from earlier versions keeps its records; they are not migrated.
+  defines a constant-current plateau for the test-structure search). Evidence from earlier versions
+  keeps its records; they are not migrated.
 
 ## 0.11.2 — 2026-12-07
 
