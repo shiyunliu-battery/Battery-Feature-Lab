@@ -37,14 +37,31 @@ def build_parser() -> argparse.ArgumentParser:
         default=1e-4,
         help="Largest current magnitude (A) treated as rest; cuts phase segments when the file has no step type.",
     )
+    command.add_argument(
+        "--voltage-limits-v",
+        type=float,
+        nargs=2,
+        metavar=("LOWER", "UPPER"),
+        help="The cell's lower and upper cutoff voltages; the state-of-charge basis checks run ends against them.",
+    )
+    command.add_argument(
+        "--ecm-fit",
+        choices=("auto", "closed_form", "pybop", "off"),
+        default="auto",
+        help=(
+            "Equivalent-circuit parameters of pulse tests, first and second order. auto: 0.1 s DC "
+            "resistance and post-pulse relaxation, with PyBOP if the default fit cannot run or converge; "
+            "closed_form: default fit only; pybop: PyBOP only (needs the "
+            "ecm extra); off."
+        ),
+    )
+    command.add_argument(
+        "--ocv-source",
+        choices=("gitt", "low_rate", "pulse_rest"),
+        help="Open-circuit-voltage source for slopes; by default GITT, then low rate, then pulse rests.",
+    )
     command.add_argument("--formation-cycles-to-exclude", type=int, default=1)
     command.add_argument("--reference-window-size", type=int, default=4)
-    command.add_argument(
-        "--pulse-resistance-time-s",
-        type=float,
-        action="append",
-        dest="pulse_resistance_times_s",
-    )
     command.add_argument(
         "--relaxation-checkpoint-s",
         type=float,
@@ -93,13 +110,15 @@ def main(argv: list[str] | None = None) -> int:
         declared_protocol_name=args.declared_protocol_name,
         formation_cycles_to_exclude=args.formation_cycles_to_exclude,
         reference_window_size=args.reference_window_size,
-        pulse_resistance_times_s=tuple(args.pulse_resistance_times_s or (10.0,)),
         relaxation_checkpoints_s=tuple(
             args.relaxation_checkpoints_s or (10.0, 30.0, 60.0, 300.0, 600.0, 1800.0)
         ),
         voltage_column=args.voltage_column,
         temperature_column=args.temperature_column,
         rest_current_threshold_a=args.rest_current_threshold_a,
+        voltage_limits_v=tuple(args.voltage_limits_v) if args.voltage_limits_v else None,
+        ecm_fit=args.ecm_fit,
+        ocv_source=args.ocv_source,
     )
     for path in result.files:
         print(path)

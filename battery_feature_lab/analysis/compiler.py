@@ -26,8 +26,6 @@ from battery_feature_lab.analysis.adapters import (
     prepare_pyprobe_frame,
 )
 from battery_feature_lab.analysis.characterization import (
-    analyze_current_step_summary,
-    analyze_current_steps,
     analyze_directional_energy,
     analyze_relaxation_summary,
 )
@@ -39,7 +37,6 @@ from battery_feature_lab.analysis.profiles import analyze_capacity_aligned_profi
 from battery_feature_lab.analysis.response import (
     analyze_cycles,
     analyze_ica_dva,
-    analyze_pulses,
     analyze_rest_and_thermal,
     record_counts,
 )
@@ -58,6 +55,7 @@ from battery_feature_lab.analysis.schema import (
     seconds_label,
 )
 from battery_feature_lab.analysis.summary import compile_summary
+from battery_feature_lab.analysis.test_records import analyze_test_structure
 from battery_feature_lab.analysis.writer import (
     artifact_reference,
     canonical_sha256,
@@ -245,6 +243,7 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
         )
 
     records = [*operation_records, *cycle_records]
+    records.extend(_test_structure_records(frame, config, cell_id))
     if pyprobe_frame is not None:
         rest_records = analyze_rest_and_thermal(
             frame,
@@ -291,37 +290,6 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
                 cycle_id=short_window_cycle,
             )
         )
-        current_step_times = tuple(sorted({2.0, *config.pulse_resistance_times_s}))
-        current_step_records = analyze_current_steps(
-            frame,
-            short_window_phases,
-            response_times_s=current_step_times,
-            config=config,
-            cell_id=cell_id,
-            cycle_id=short_window_cycle,
-        )
-        records.extend(current_step_records)
-        records.append(
-            analyze_current_step_summary(
-                current_step_records,
-                response_times_s=current_step_times,
-                config=config,
-                cell_id=cell_id,
-                cycle_id=short_window_cycle,
-            )
-        )
-        records.extend(
-            analyze_pulses(
-                frame,
-                pyprobe_frame,
-                cycle_phases,
-                cycle_summaries,
-                config=config,
-                cell_id=cell_id,
-                cycle_id=representative_cycle,
-                provider_calls=provider_calls,
-            )
-        )
         records.extend(
             analyze_ica_dva(
                 frame,
@@ -355,9 +323,6 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
                 "BFL",
                 "trapezoid_capacity_voltage_polyline_v1",
             ),
-            ("response.current_step", "BFL", "apparent_current_step_response_v1"),
-            ("response.current_step_summary", "BFL", "current_step_population_summary_v1"),
-            ("response.pulse_resistance", "PyProBE", "pulsing.get_resistances"),
             ("response.ica_curve", "PyProBE", "differentiation.differentiate_lean"),
             ("response.dva_curve", "PyProBE", "differentiation.differentiate_lean"),
         ):
@@ -371,7 +336,7 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
                     method=method,
                 )
             )
-        for method in ("rest", "pulsing.get_resistances", "differentiation.differentiate_lean"):
+        for method in ("rest", "differentiation.differentiate_lean"):
             provider_calls.append(
                 {
                     "provider": "PyProBE",
@@ -432,8 +397,6 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
         "quality_flags", []
     )
     resolution_sensitive_types = {
-        "response.current_step",
-        "response.current_step_summary",
         "response.rest_and_thermal",
         "response.relaxation_signature",
         "response.capacity_aligned_profile",
@@ -607,6 +570,34 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
     )
 
 
+def _test_structure_records(
+    frame: polars.DataFrame, config: AnalysisConfig, cell_id: str
+) -> list[dict[str, Any]]:
+    """Pulse tests, GITT, low-rate runs, SOC basis, OCV sources and equivalent-circuit fits."""
+
+    if "voltage_v" not in frame.columns or "current_a" not in frame.columns:
+        return []
+    try:
+        return analyze_test_structure(frame, config, cell_id=cell_id)
+    except Exception as exc:  # noqa: BLE001  # an analysis that cannot run is a record, not a crash
+        return [
+            make_record(
+                record_id="operation.test_structure:unavailable",
+                record_type="operation.test_structure",
+                cell_id=cell_id,
+                cycle_scope="file",
+                source_intervals=[],
+                provider="BFL",
+                method_name="test_structure",
+                provider_version="battery-feature-lab",
+                applicability_status="not_computable",
+                applicability_reasons=[f"{type(exc).__name__}: {str(exc)[:200]}"],
+                quality_status="warning",
+                quality_flags=["test_structure_failed"],
+            )
+        ]
+
+
 def _prepare_output_directory(output_dir: Path, report_filename: str) -> None:
     """Refuse to mix a six-file run with unrelated or stale artifacts."""
 
@@ -726,7 +717,6 @@ def _configuration_dict(config: AnalysisConfig) -> dict[str, Any]:
     # the conventional current-artifact-directory marker so it remains
     # portable and does not disclose host-specific directory structure.
     payload["output_dir"] = "."
-    payload["pulse_resistance_times_s"] = list(config.pulse_resistance_times_s)
     payload["relaxation_checkpoints_s"] = list(config.relaxation_checkpoints_s)
     return payload
 
@@ -846,31 +836,6 @@ def _record_recomputation(
         ):
             energy_errors.append(abs(energy_efficiency - discharge_energy / charge_energy))
 
-    current_step_errors: list[float] = []
-    for record in records:
-        if (
-            record.get("record_type") != "response.current_step"
-            or record.get("applicability", {}).get("status") != "applicable"
-        ):
-            continue
-
-        metrics = record.get("metrics", {})
-        resistance_names = [name for name in metrics if name.startswith("apparent_dc_resistance_")]
-        for resistance_name in resistance_names:
-            suffix = resistance_name.removeprefix("apparent_dc_resistance_")
-            voltage_name = f"delta_voltage_{suffix}"
-            current_name = f"delta_current_{suffix}"
-            resistance = _metric_value(record, resistance_name)
-            voltage_delta = _metric_value(record, voltage_name)
-            current_delta = _metric_value(record, current_name)
-            if (
-                resistance is not None
-                and voltage_delta is not None
-                and current_delta is not None
-                and current_delta != 0
-            ):
-                current_step_errors.append(abs(resistance - voltage_delta / current_delta))
-
     directional_errors: list[float] = []
     for record in records:
         if record.get("record_type") != "response.directional_energy_summary":
@@ -917,35 +882,6 @@ def _record_recomputation(
             and energy_return is not None
         ):
             directional_errors.append(abs(energy_return - discharge_wh / charge_wh))
-
-    summary_count_errors: list[float] = []
-    steps_by_scope: dict[Any, list[dict[str, Any]]] = {}
-    for record in records:
-        if record.get("record_type") == "response.current_step":
-            steps_by_scope.setdefault(record.get("cycle_scope"), []).append(record)
-
-    for record in records:
-        if record.get("record_type") != "response.current_step_summary":
-            continue
-
-        steps = steps_by_scope.get(record.get("cycle_scope"), [])
-        candidates = [
-            step for step in steps if step.get("attributes", {}).get("candidate_detected", True)
-        ]
-        computed = [
-            step
-            for step in candidates
-            if step.get("applicability", {}).get("status") == "applicable"
-        ]
-        expected = {
-            "candidate_step_count": len(candidates),
-            "computed_step_count": len(computed),
-            "rejected_step_count": len(candidates) - len(computed),
-        }
-        for name, value in expected.items():
-            observed = _metric_value(record, name)
-            if observed is not None:
-                summary_count_errors.append(abs(observed - value))
 
     relaxation_errors: list[float] = []
     relaxation_absolute_errors: list[float] = []
@@ -1124,14 +1060,8 @@ def _record_recomputation(
             "energy_max_absolute_error": max(energy_errors, default=None),
         },
         "short_window_recomputation": {
-            "current_step_ratios_checked": len(current_step_errors),
-            "current_step_max_absolute_error_ohm": max(current_step_errors, default=None),
             "directional_identities_checked": len(directional_errors),
             "directional_max_absolute_error": max(directional_errors, default=None),
-            "current_step_summary_counts_checked": len(summary_count_errors),
-            "current_step_summary_count_max_absolute_error": max(
-                summary_count_errors, default=None
-            ),
             "relaxation_medians_checked": len(relaxation_errors),
             "relaxation_median_max_absolute_error_v": max(relaxation_errors, default=None),
             "relaxation_absolute_medians_checked": len(relaxation_absolute_errors),

@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+- Test structure without a declared protocol (`docs/test-structure.md`): `operation.pulse_block` (repeated
+  equal-duration steps from rest, of any length; a single step is not a pulse test), `operation.gitt`,
+  `operation.low_rate_run`, and `operation.rejected_steps` with the reason each candidate failed.
+- State of charge from measured capacity: `operation.soc_basis` anchors 100 % at a charge that reaches the
+  cell's upper cutoff and 0 % at a discharge that reaches the lower one, charge and discharge capacities
+  separately. Limits come from `voltage_limits_v` (`--voltage-limits-v`) or are inferred only where large runs
+  end at the same voltage; otherwise `not verified`. Only large runs (`soc_anchor_min_run_fraction`, 0.5 of the
+  nominal or largest run) anchor; capacities are measured between the nearest opposite anchors; the last sample
+  of a run is not held across a slower-sampled rest; charge and discharge capacities that differ by more than
+  5 % (`capacity_agreement_fraction`) are flagged. GITT steps must start from rest, have at least 3 samples and
+  follow each other.
+- Open-circuit voltage sources kept apart (`response.ocv_source`: `gitt`, `low_rate`, `pulse_rest`;
+  `ocv_source` / `--ocv-source` picks one).
+- First- and second-order equivalent-circuit parameters (`response.ecm_fit`, `response.ecm_summary`) and independent
+  0.1 s DC resistance (`r_dc_0_1s`) with the source clock, interpolation samples and rest baseline. The default
+  `relaxation_closed_form` fit uses the 0.1 s checkpoint for effective `R0` and the post-pulse relaxation for
+  the branches. It requires a converged fit, identifiable parameters and agreement at the pulse end.
+  PyBOP (optional `ecm` extra) is the alternative for a chain of pulses, an unavailable checkpoint,
+  insufficient samples or a numerical failure. Each record carries `method` and
+  `fallback_reason`. `ecm_fit` / `--ecm-fit` is `auto`, `closed_form`, `pybop` or `off`. An order is provided only
+  when every parameter is determined; otherwise it has no stored value and carries its reasons.
+- Retain measured voltage targets separately from the simulation current input. Mark inferred SOC windows and
+  ambiguous pulse termination so downstream consumers can distinguish their evidence. The detection thresholds
+  are provisional.
+- Removed (breaking; `bfl.analysis-policy/0.4`): the old stand-alone resistance from a terminal voltage
+  change over a current change or fixed a pulse duration. `response.current_step`, `response.current_step_summary` and
+  `response.pulse_resistance` (PyProBE `pulsing.get_resistances`) are no longer written, `apparent_dc_resistance_*`
+  metrics are gone, and so are `analyze_current_steps`, `analyze_current_step_summary`, `analyze_pulses`,
+  `AnalysisConfig.pulse_resistance_times_s` / `analyze(pulse_resistance_times_s=...)` / `--pulse-resistance-time-s`,
+  the policies `current_step_*` (rest 60 s, pulse at most 60 s, ...) and `mode_pulse_max_duration_s` /
+  `mode_adjacent_rest_min_s`, and the operation mode `pulse_like` (a segment of at most 60 s beside a rest of at
+  least 60 s); such segments are `constant_current_like` or `dynamic_current` as their current says, and a pulse test
+  is found only by `operation.pulse_block`. `current_step_plateau_cv_max` is now `step_plateau_cv_max` (it only
+  defines a constant-current plateau for the test-structure search). The new fixed-time DC resistance and the effective
+  ECM series parameter are reported separately. Evidence from earlier versions keeps its records; they
+  are not migrated.
+- `bfl.analysis-policy/0.5`: new keys `ecm_plateau_tolerance` (0.05),
+  `ecm_pulse_end_error_max` (0.1), `ecm_closed_form_max_relative_se` (0.25) and `ecm_r0_latency_to_tau_max` (0.1);
+  `ecm_start_count` and `ecm_start_agreement_factor` apply to PyBOP only.
+
 ## 0.11.2 — 2026-12-07
 
 - Require Battery Data Steward 0.7.8 or later (`>=0.7.8,<0.8`; before, `>=0.7.0`). BDS 0.7.8 records the

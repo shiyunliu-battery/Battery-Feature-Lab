@@ -1,0 +1,130 @@
+# Test structure, state of charge and equivalent-circuit fits
+
+BFL looks at the current and voltage of a file and says what kind of test it holds, on what state-of-charge basis,
+and, for pulses, what first- and second-order equivalent circuits the data support. It does so without a
+declared protocol and without a fixed pulse length. What it cannot establish it says, with the reason.
+
+Every threshold below is a first-choice default in `DEFAULT_ANALYSIS_POLICY` (`analysis_policy` overrides it) and
+awaits domain review. Nothing here is calibrated against a reference.
+
+## What a pulse test is
+
+A step is a pulse candidate when it is a constant-current step (plateau coefficient of variation at most 0.05),
+preceded and followed by a rest (the rest before it at least `max(1 s, 2 dt)`), with no gap in its samples, at least
+3 samples, and moves at most 5 % of the reference capacity. A file holds a pulse test only when at least 3
+candidates share a duration (within 10 % or 1.5 sampling intervals; direction is ignored). So 2 s, 5 s, 20 s and 45 s
+pulses are all pulse tests when they repeat, and one stray step of any length is not. Voltage-limited steps are excluded from fitting. A step with unknown termination remains a candidate away from a
+stated voltage limit and is flagged in the fit. Steps that fail say why in
+`operation.rejected_steps` (`current_not_constant`, `fewer_than_3_steps_of_equal_duration`,
+`moves_more_charge_than_a_pulse`, `not_followed_by_rest`, and so on).
+
+Pulses are grouped into blocks; a block ends where more than 30 % of the capacity moves between two pulses
+(cycling between two reference tests). Each block (`operation.pulse_block`) records its pulse count, durations,
+currents, rests, state-of-charge levels (5 % bins), and where it sits: cycle index, cumulative throughput and
+equivalent full cycles at its start.
+
+GITT (`operation.gitt`) is a run of at least 5 regular steps of equal duration that each start from rest, have at
+least 3 samples, move 0.5–25 % of the capacity, and are each followed by a rest at least half as long. GITT candidates are evaluated first. Where the
+step also fits the pulse charge fraction, the rest must be at least twice as long and the current at most 1C. The steps follow each other: no charge or discharge of more than a few samples lies between two of them.
+Steps of the same size that are separated by charging or discharging (a pulse repeated in every cycle, or the
+one-sample step a cycler logs when a discharge reaches its cutoff) are not a titration. A low-rate run
+(`operation.low_rate_run`) holds at least 80 % of the capacity at C/10 or less.
+
+## State of charge
+
+The basis is measured, not assumed. A *large* charge (at least half the nominal capacity, or half the largest run
+when none is given) that ends at the cell's upper cutoff voltage sets 100 %; a large discharge that ends at its lower
+cutoff sets 0 %. A 10 s charge pulse that touches the upper voltage at high state of charge is not a full charge.
+Between anchors the state of charge follows the cumulative charge. Capacities are the net charge between the
+*nearest* anchors of opposite states (the last of one state, the first of the next), charge and discharge
+separately: where a cell is fully charged, partly used and fully charged again, only the charge from the empty cell
+to the first full charge measures the capacity, and the use in between is counted with the measured capacity until the
+next anchor resets the state. The reference capacity is the median measured discharge capacity (else charge, else the
+nominal capacity, else the largest run).
+
+The current of the last sample of a charge or discharge run is held for the usual sample interval of that run, not
+across the gap to the next sample. Rests are often logged more slowly than steps (60 s against 10 s), and holding a 1.5 A
+step current across such a gap adds 25 mAh to every step (0.5 Ah over a 19-level ladder).
+
+`operation.soc_basis` carries the quality flags `charge_and_discharge_capacity_differ` and
+`capacity_differs_between_repeats` when the measured capacities differ by more than 5 % (`capacity_agreement_fraction`);
+the capacity and the state of charge built on it are then a doubtful basis, and the record says so.
+
+Explicitly declared voltage limits define the SOC window. Repeated run endpoints can define an observed window
+only, even when the endpoint measurements agree. The SOC, OCV and ECM records carry that scale, and the ECM
+records carry the SOC basis warnings. EFC is emitted only with a declared window and a consistent measured
+discharge capacity.
+
+## Open-circuit voltage
+
+Sources are kept apart: `gitt` (the rest voltages after each step), `low_rate` (the mean of the charge and discharge
+branches where both exist) and `pulse_rest` (the rests before the pulses). The first present of that order is used
+for the slope and the fits; `--ocv-source` overrides it. Each is a `response.ocv_source` record.
+
+## Equivalent circuit parameters
+
+Only the parameters of a first- and a second-order Thevenin circuit are produced (`response.ecm_fit`,
+`response.ecm_summary`); there is no model to run. Each pulse is a fit unit; where the rests between a block's pulses
+fall into two clearly separate groups (the longest at least 3 times the shortest) the pulses joined by the short rests
+form one unit of at most 4. At most 40 units per file are evenly selected. Every record names its `method` and, when
+that is not the main one, its `fallback_reason`.
+
+**Main method, `relaxation_closed_form`**, for one pulse following a rest:
+
+- `r_dc_0_1s` is calculated following Naylor Marlow, Chen and Wu (2024), [Degradation in parallel-connected
+  lithium-ion battery packs under thermal gradients](https://doi.org/10.1038/s44172-023-00153-5), using
+  [`Calculate_HPPC_Resistance_Corr.m`](https://doi.org/10.5281/zenodo.10207731). The means of the last 11
+  pre-pulse samples give the rest baseline. Voltage and current are linearly interpolated at 0.1 s
+  (an exact sample can be used directly), then the voltage change is divided by the current change.
+  The samples must be on the current plateau and at most 0.2 s apart. The step clock must agree with
+  elapsed test time, or the rest and pulse must share the timestamp at the edge. The record gives
+  the clock, bracket and baseline. A missing bracket produces a reason and no fixed-time value.
+- `R0` is the effective series resistance after subtracting the fitted branches' contribution at 0.1 s,
+  `sum_k R_k (1 - exp(-0.1 / tau_k))`. The finite-time DC resistance is retained independently of the
+  fit outcome. For a multi-pulse unit it describes the first pulse.
+- Each branch is read from the relaxation after the pulse: `v(s) = v_inf + sum_k b_k exp(-s / tau_k)` with
+  `b_k = I R_k (1 - exp(-T / tau_k))` for a pulse of duration `T` and current `I`, so `R_k = b_k / (I (1 - exp(-T / tau_k)))`
+  and `C_k = tau_k / R_k`. The linear terms are solved exactly on a grid of time constants and the result is refined by
+  least squares; the standard errors come from the covariance of that fit. The open-circuit voltage is constant in the
+  rest, so no OCV slope and no capacity are needed.
+- The parameters must also reproduce the pulse they were read from: at the last sample on the plateau, the measured
+  voltage less the relaxed voltage must equal `I R0 + sum_k I R_k (1 - exp(-t / tau_k))` within 10 %
+  (`ecm_pulse_end_error_max`; recorded as `pulse_end_error_fraction`, `pulse_end_error_mv`, `pulse_end_observed_mv`).
+  An order that fails this check is unavailable with `pulse_end_not_reproduced`. A passing check can still
+  leave faster polarization unresolved and absorbed by the effective series resistance.
+
+**Alternative, `pybop_thevenin`**, only where the closed form cannot be applied: a chain of pulses (the second does not
+start from rest; `fallback_reason: multi_pulse_unit`), a missing 0.1 s checkpoint, a window with too few finite samples, or a numerical failure of
+the closed form for the first order (`closed_form_failed: ...`). The unit is simulated from the relaxed state with
+`pybamm.equivalent_circuit.Thevenin` and fitted with `pybop.Problem` (RMSE cost, `SciPyMinimize`), from three starts,
+with the open-circuit voltage slope read from the state-of-charge basis. The observed voltage step over the current
+step of the unit sets only the scale of the starting values and search bounds (0.01 to 3 times it). `--ecm-fit pybop`
+asks for PyBOP alone (the closed form is then not run), `--ecm-fit closed_form` for the closed form alone (a chain is
+then not provided, with `multi_pulse_unit`). A closed-form result of "not determined" is final: it is not sent to PyBOP
+for a second opinion.
+
+An order is provided only when every parameter is determined: no value is at its bound; the rest before the pulse is at
+least 3 time constants and the relaxation window at least 2; the branch exceeds 3 times the voltage noise; the relative
+RMSE is at most 0.1; for the closed form, the relative standard errors are at most 0.25
+(`ecm_closed_form_max_relative_se`), the pulse-end check passes and the 0.1 s anchor plus one sample interval is
+at most 0.1 of the fastest time constant (`ecm_r0_latency_to_tau_max`); for PyBOP, the three starts agree; and, for the second order, the RMSE is
+at least 15 % below the first order's. An order that fails gets `not_computable` metrics, no stored value, and
+`not_provided_reasons` (for example `branch1:at_parameter_bound`, `branch2:rest_before_shorter_than_3_tau`,
+`R0:dcir_anchor_not_early_against_resolved_tau`, `no_gain_over_first_order`). The per-file `response.ecm_summary` counts
+units fitted and orders provided, the units by method and the fallback reasons.
+
+A parameter is the pulse's effective value for the window fitted. A first-order fit of data that need two time
+constants returns effective values, and over a window of about 50 s it cannot be told apart from a true first-order
+cell. These are not physical electrode parameters. All thresholds are provisional and await domain review.
+
+## Using it
+
+```bash
+bfl analyze cell.parquet --output-dir out --nominal-capacity-ah 5 --voltage-limits-v 3.0 4.2
+bfl analyze cell.parquet --output-dir out --ecm-fit off          # structure and state of charge only
+bfl analyze cell.parquet --output-dir out --ecm-fit pybop        # the alternative method alone
+```
+
+The main method needs no extra. PyBOP is the optional `ecm` extra (`pip install "battery-feature-lab[ecm]"`); without
+it, a unit that needs it (a chain of pulses) says `pybop_not_importable` and nothing else changes. The `ecm` and `eis`
+extras do not install together.

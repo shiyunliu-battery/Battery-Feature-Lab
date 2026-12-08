@@ -13,7 +13,8 @@ SCHEMA_VERSION = "bfl.analysis/0.1"
 SUMMARY_SCHEMA_VERSION = "bfl.summary/0.1"
 METADATA_SCHEMA_VERSION = "bfl.metadata/0.1"
 VALIDATION_SCHEMA_VERSION = "bfl.validation/0.1"
-ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.3"
+ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.5"
+ECM_FIT_MODES = ("auto", "closed_form", "pybop", "off")
 DEFAULT_RELAXATION_CHECKPOINTS_S = (10.0, 30.0, 60.0, 300.0, 600.0, 1800.0)
 
 
@@ -31,21 +32,9 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "mode_min_samples": 3.0,
     "mode_taper_absolute_noise_a": 1e-5,
     "mode_taper_relative_noise_fraction": 0.001,
-    "mode_pulse_max_duration_s": 60.0,
-    "mode_adjacent_rest_min_s": 60.0,
     "mode_dominant_classified_fraction_min": 0.5,
     "directional_balance_min": 0.95,
-    "current_step_rest_min_s": 60.0,
-    "current_step_pulse_max_s": 60.0,
-    "current_step_baseline_window_s": 30.0,
-    "current_step_min_samples": 3.0,
-    "current_step_min_delta_current_a": 0.01,
-    "current_step_delta_current_noise_multiplier": 10.0,
-    "current_step_baseline_rest_fraction_min": 0.95,
-    "current_step_plateau_cv_max": 0.05,
-    "current_step_plateau_match_relative_tolerance": 0.05,
-    "current_step_high_confidence_cv_max": 0.02,
-    "current_step_summary_min_count": 3.0,
+    "step_plateau_cv_max": 0.05,
     "relaxation_summary_min_count": 3.0,
     "relaxation_end_window_s": 600.0,
     "relaxation_end_window_min_samples": 3.0,
@@ -84,6 +73,40 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "metadata_quantization_relative_increment_epsilon": 1e-9,
     "metadata_voltage_quantization_increment_min_v": 0.001,
     "metadata_nonvoltage_quantization_increment_min": 0.01,
+    # Test structure (pulses, GITT, low-rate runs, state-of-charge basis). Defaults are first
+    # choices that await domain review; every record states the values it used.
+    "pulse_max_capacity_fraction": 0.05,
+    "pulse_min_samples": 3.0,
+    "pulse_min_group_size": 3.0,
+    "pulse_duration_relative_tolerance": 0.1,
+    "pulse_block_gap_capacity_fraction": 0.3,
+    "pulse_time_gap_factor": 5.0,
+    "gitt_step_capacity_fraction_min": 0.005,
+    "gitt_step_capacity_fraction_max": 0.25,
+    "gitt_rest_to_step_ratio_min": 0.5,
+    "gitt_overlap_min_rest_to_step_ratio": 2.0,
+    "gitt_overlap_max_c_rate": 1.0,
+    "gitt_min_steps": 5.0,
+    "low_rate_max_c_rate": 0.1,
+    "low_rate_min_capacity_fraction": 0.8,
+    "voltage_limit_tolerance_v": 0.02,
+    "soc_anchor_min_run_fraction": 0.5,
+    "capacity_agreement_fraction": 0.05,
+    # Equivalent-circuit parameters: the 0.1 s DC resistance and post-pulse relaxation
+    # (main method), and PyBOP (alternative; the ``ecm_start_*`` keys apply to it only).
+    "ecm_max_fits": 40.0,
+    "ecm_plateau_tolerance": 0.05,
+    "ecm_pulse_end_error_max": 0.1,
+    "ecm_closed_form_max_relative_se": 0.25,
+    "ecm_r0_latency_to_tau_max": 0.1,
+    "ecm_start_count": 3.0,
+    "ecm_start_agreement_factor": 1.25,
+    "ecm_bound_margin_fraction": 0.02,
+    "ecm_min_rest_to_tau_ratio": 3.0,
+    "ecm_min_window_to_tau_ratio": 2.0,
+    "ecm_min_branch_to_noise_ratio": 3.0,
+    "ecm_second_order_rmse_gain_min": 0.15,
+    "ecm_relative_rmse_max": 0.1,
 })
 
 
@@ -99,13 +122,15 @@ class AnalysisConfig:
     declared_protocol_name: str | None = None
     formation_cycles_to_exclude: int = 1
     reference_window_size: int = 4
-    pulse_resistance_times_s: tuple[float, ...] = (10.0,)
     relaxation_checkpoints_s: tuple[float, ...] = DEFAULT_RELAXATION_CHECKPOINTS_S
     voltage_column: str | None = None
     temperature_column: str | None = None
     rest_current_threshold_a: float = 1e-4
     sampling_interval_outlier_factor: float = 5.0
     analysis_policy: dict[str, float] = field(default_factory=dict)
+    voltage_limits_v: tuple[float, float] | None = None
+    ecm_fit: str = "auto"
+    ocv_source: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "output_dir", Path(self.output_dir))
@@ -128,12 +153,15 @@ class AnalysisConfig:
             "diagnostic_min_samples",
             "diagnostic_peak_minimum_distance_points",
             "mode_min_samples",
-            "current_step_min_samples",
-            "current_step_summary_min_count",
             "relaxation_summary_min_count",
             "relaxation_end_window_min_samples",
             "curve_max_points",
             "metadata_quantization_min_samples",
+            "pulse_min_samples",
+            "pulse_min_group_size",
+            "gitt_min_steps",
+            "ecm_max_fits",
+            "ecm_start_count",
         ):
             if not policy[integer_name].is_integer():
                 raise ValueError(f"analysis_policy value must be an integer: {integer_name}")
@@ -144,10 +172,7 @@ class AnalysisConfig:
             "mode_taper_relative_noise_fraction",
             "mode_dominant_classified_fraction_min",
             "directional_balance_min",
-            "current_step_baseline_rest_fraction_min",
-            "current_step_plateau_cv_max",
-            "current_step_plateau_match_relative_tolerance",
-            "current_step_high_confidence_cv_max",
+            "step_plateau_cv_max",
             "evolution_discharge_current_relative_tolerance",
             "profile_finite_coverage_min",
             "profile_direction_consistency_min",
@@ -180,11 +205,15 @@ class AnalysisConfig:
         object.__setattr__(self, "analysis_policy", policy)
         if self.input_adapter not in {"auto", "bds", "bdf"}:
             raise ValueError("input_adapter must be one of: auto, bds, bdf")
-        object.__setattr__(
-            self,
-            "pulse_resistance_times_s",
-            tuple(sorted({float(value) for value in self.pulse_resistance_times_s})),
-        )
+        if self.ecm_fit not in ECM_FIT_MODES:
+            raise ValueError(f"ecm_fit must be one of: {', '.join(ECM_FIT_MODES)}")
+        if self.ocv_source not in {None, "gitt", "low_rate", "pulse_rest"}:
+            raise ValueError("ocv_source must be one of: gitt, low_rate, pulse_rest")
+        if self.voltage_limits_v is not None:
+            limits = tuple(float(x) for x in self.voltage_limits_v)
+            if len(limits) != 2 or not all(math.isfinite(x) for x in limits) or limits[0] == limits[1]:
+                raise ValueError("voltage_limits_v must be two different finite voltages")
+            object.__setattr__(self, "voltage_limits_v", tuple(sorted(limits)))
         object.__setattr__(
             self,
             "relaxation_checkpoints_s",
@@ -199,19 +228,11 @@ class AnalysisConfig:
             raise ValueError("formation_cycles_to_exclude must be non-negative")
         if self.reference_window_size < 1:
             raise ValueError("reference_window_size must be at least one")
-        if not self.pulse_resistance_times_s or any(
-            not math.isfinite(value) or value <= 0
-            for value in self.pulse_resistance_times_s
-        ):
-            raise ValueError("pulse_resistance_times_s values must be finite and positive")
         if not self.relaxation_checkpoints_s or any(
             not math.isfinite(value) or value <= 0
             for value in self.relaxation_checkpoints_s
         ):
             raise ValueError("relaxation_checkpoints_s values must be finite and positive")
-        pulse_labels = [seconds_label(value) for value in self.pulse_resistance_times_s]
-        if len(pulse_labels) != len(set(pulse_labels)):
-            raise ValueError("pulse_resistance_times_s values must have unique key labels")
         checkpoint_labels = [seconds_label(value) for value in self.relaxation_checkpoints_s]
         if len(checkpoint_labels) != len(set(checkpoint_labels)):
             raise ValueError("relaxation_checkpoints_s values must have unique key labels")

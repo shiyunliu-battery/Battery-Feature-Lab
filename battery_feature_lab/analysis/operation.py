@@ -411,8 +411,6 @@ def _mode_policy_values(config: AnalysisConfig) -> dict[str, Any]:
         ),
         "cv_taper_noise_absolute_floor_a": config.policy("mode_taper_absolute_noise_a"),
         "cv_taper_noise_relative_factor": config.policy("mode_taper_relative_noise_fraction"),
-        "pulse_max_duration_s": config.policy("mode_pulse_max_duration_s"),
-        "adjacent_rest_min_s": config.policy("mode_adjacent_rest_min_s"),
         "dominant_classified_fraction_min": config.policy("mode_dominant_classified_fraction_min"),
     }
 
@@ -720,23 +718,7 @@ def _mode_for_segment(
             ["provider_error"],
         )
 
-    index = int(segment["segment_index"])
-    adjacent_rests = [
-        item
-        for item in (
-            segments[index - 1] if index else None,
-            segments[index + 1] if index + 1 < len(segments) else None,
-        )
-        if item is not None and item["phase"] == "rest"
-    ]
-    rest_duration = max((item["duration_s"] for item in adjacent_rests), default=0.0)
     if (
-        segment["duration_s"] <= float(mode_policy["pulse_max_duration_s"])
-        and rest_duration >= float(mode_policy["adjacent_rest_min_s"])
-        and rest_duration >= segment["duration_s"]
-    ):
-        mode = "pulse_like"
-    elif (
         py_frame is not None
         and candidate_counts["constant_voltage"] is not None
         and candidate_counts["constant_voltage"] > 0
@@ -800,7 +782,6 @@ def _window_summary_record(
     mode_names = (
         "constant_current_like",
         "constant_voltage_like",
-        "pulse_like",
         "dynamic_current",
         "unmatched",
     )

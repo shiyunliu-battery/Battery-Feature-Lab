@@ -140,7 +140,8 @@ def test_current_only_operation_uses_current_shape_without_pyprobe(
         record for record in records if record["record_type"] == "operation.mode_segment"
     ]
     modes = {record["attributes"]["mode"] for record in mode_records}
-    assert {"pulse_like", "constant_current_like", "dynamic_current"} <= modes
+    assert {"constant_current_like", "dynamic_current"} <= modes
+    assert "pulse_like" not in modes  # no fixed pulse duration; pulses are found by operation.pulse_block
     assert "constant_voltage_like" not in modes
     assert all(record["method"]["provider"] == "BFL" for record in mode_records)
     active_mode_records = [

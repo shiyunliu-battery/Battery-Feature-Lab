@@ -1,4 +1,4 @@
-"""Provider-call contract tests for pulse resistance and diagnostics."""
+"""Provider-call contract tests for rest descriptors and diagnostics."""
 
 from __future__ import annotations
 
@@ -69,105 +69,6 @@ def _pulse_frames() -> tuple[pl.DataFrame, pl.DataFrame, list[dict]]:
         },
     ]
     return frame, py_frame, phases
-
-
-def test_eligible_pulse_calls_pyprobe_and_maps_r0_r10(monkeypatch) -> None:
-    frame, py_frame, phases = _pulse_frames()
-    seen = {}
-
-    def fake_get_resistances(result, *, r_times):
-        seen["r_times"] = r_times
-        seen["soc"] = result.data["SOC"].to_list()
-        return SimpleNamespace(
-            data=pl.DataFrame(
-                {
-                    "OCV [V]": [4.0],
-                    "SOC": [0.5],
-                    "R0 [Ohms]": [0.01],
-                    "R_10.0s [Ohms]": [0.02],
-                }
-            )
-        )
-
-    monkeypatch.setattr(response.pulsing, "get_resistances", fake_get_resistances)
-    provider_calls = []
-    records = response.analyze_pulses(
-        frame,
-        py_frame,
-        phases,
-        [
-            {
-                "cycle_id": 1,
-                "complete": True,
-                "charge_capacity_ah": 1.0,
-                "capacity_coordinate_min_ah": 0.0,
-            }
-        ],
-        config=AnalysisConfig(nominal_capacity_ah=1.0),
-        cell_id="cell",
-        cycle_id=1,
-        provider_calls=provider_calls,
-    )
-
-    assert seen["r_times"] == [10.0]
-    assert min(seen["soc"]) > 0.9
-    assert records[0]["metrics"]["r0"]["value"] == 0.01
-    assert records[0]["metrics"]["r_10s"]["value"] == 0.02
-    assert provider_calls[0]["status"] == "ok"
-
-
-def test_pulse_provider_error_has_no_same_name_fallback(monkeypatch) -> None:
-    frame, py_frame, phases = _pulse_frames()
-
-    def fail(*args, **kwargs):
-        raise RuntimeError("pulse failure")
-
-    monkeypatch.setattr(response.pulsing, "get_resistances", fail)
-    records = response.analyze_pulses(
-        frame,
-        py_frame,
-        phases,
-        [
-            {
-                "cycle_id": 1,
-                "complete": True,
-                "charge_capacity_ah": 1.0,
-                "capacity_coordinate_min_ah": 0.0,
-            }
-        ],
-        config=AnalysisConfig(nominal_capacity_ah=1.0),
-        cell_id="cell",
-        cycle_id=1,
-        provider_calls=[],
-    )
-
-    assert records[0]["applicability"]["status"] == "not_computable"
-    assert records[0]["quality"]["flags"] == ["provider_error"]
-    assert records[0]["metrics"] == {}
-
-
-def test_pulse_without_capacity_reference_does_not_call_pyprobe(monkeypatch) -> None:
-    frame, py_frame, phases = _pulse_frames()
-
-    def fail_if_called(*args, **kwargs):
-        raise AssertionError("PyProBE must not receive an ungrounded SOC")
-
-    monkeypatch.setattr(response.pulsing, "get_resistances", fail_if_called)
-    records = response.analyze_pulses(
-        frame,
-        py_frame,
-        phases,
-        [],
-        config=AnalysisConfig(),
-        cell_id="cell",
-        cycle_id=1,
-        provider_calls=[],
-    )
-
-    assert records[0]["applicability"]["status"] == "not_computable"
-    assert records[0]["applicability"]["reasons"] == [
-        "no structurally complete cycle capacity coordinate for SOC anchoring"
-    ]
 
 
 def test_rest_provider_error_does_not_emit_local_rest_descriptors(monkeypatch) -> None:
