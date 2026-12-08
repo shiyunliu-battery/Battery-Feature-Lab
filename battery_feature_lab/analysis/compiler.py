@@ -30,6 +30,7 @@ from battery_feature_lab.analysis.characterization import (
     analyze_relaxation_summary,
 )
 from battery_feature_lab.analysis.curves import analyze_capacity_voltage_curves
+from battery_feature_lab.analysis.cycle_capacity import load_reported_cycles, reported_cycle_records
 from battery_feature_lab.analysis.evolution import analyze_capacity_evolution
 from battery_feature_lab.analysis.metadata import compile_metadata
 from battery_feature_lab.analysis.operation import analyze_operation
@@ -66,7 +67,9 @@ from battery_feature_lab.analysis.writer import (
 from battery_feature_lab.bds_provider import bds_distribution
 
 
-def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult:
+def compile_analysis(
+    input_path: Path, config: AnalysisConfig, *, cycle_summary: Path | None = None
+) -> AnalysisResult:
     """Run BDS ingest, tool-backed analysis, validation, and structured export."""
 
     bds_distribution()
@@ -354,6 +357,11 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
             provider_calls=provider_calls,
         )
     )
+    reported = load_reported_cycles(source, cycle_summary)
+    if reported is not None:
+        records.extend(reported_cycle_records(
+            reported, cell_id, frame=frame, cycle_summaries=cycle_summaries, cycle_id_source=cycle_id_source,
+        ))
     record_ids = [record["record_id"] for record in records]
     seen_record_ids: set[str] = set()
     duplicate_record_ids: set[str] = set()
@@ -364,8 +372,11 @@ def compile_analysis(input_path: Path, config: AnalysisConfig) -> AnalysisResult
     if duplicate_record_ids:
         raise ValueError(f"duplicate analysis record IDs: {sorted(duplicate_record_ids)}")
 
-    run_id = _run_id(source, config)
+    summary_sha = sha256_file(cycle_summary) if cycle_summary is not None else None
+    run_id = _run_id(source, config, summary_sha)
     configuration = _configuration_dict(config)
+    if cycle_summary is not None:
+        configuration["cycle_summary"] = {"file": cycle_summary.name, "sha256": summary_sha}
     configuration["selected_representative_cycle"] = representative_cycle
     configuration["representative_cycle_selection"] = representative_reason
     source_sha256 = sha256_file(source)
@@ -721,12 +732,14 @@ def _configuration_dict(config: AnalysisConfig) -> dict[str, Any]:
     return payload
 
 
-def _run_id(source: Path, config: AnalysisConfig) -> str:
+def _run_id(source: Path, config: AnalysisConfig, summary_sha: str | None = None) -> str:
     identity_configuration = _configuration_dict(config)
     identity_configuration.pop("output_dir", None)
     digest = hashlib.sha256()
     digest.update(source.read_bytes())
     digest.update(json.dumps(identity_configuration, sort_keys=True).encode("utf-8"))
+    if summary_sha is not None:
+        digest.update(summary_sha.encode("ascii"))
     return f"bfl-{digest.hexdigest()[:16]}"
 
 

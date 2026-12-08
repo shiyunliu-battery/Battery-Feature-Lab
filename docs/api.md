@@ -324,3 +324,24 @@ equilibrium; it does not say how far from equilibrium.
   `evolution_temperature_difference_max_deg_c` (default 2 °C) is flagged.
 - The API does not return a named protocol, chemistry inference, safety diagnosis, ageing conclusion,
   or natural-language report.
+
+### Reported cycle capacity
+
+With a BDS version exposing `read_cycle_summary`, `analyze` also reads native Neware
+`Cycle` worksheets. To pair a BDS summary table with preprocessed samples, pass
+`cycle_summary=path_to_summary_parquet` (CLI `--cycle-summary`). The table must describe
+the same specimen and recording as those samples. A `response.reported_cycle_capacity`
+record preserves each original worksheet row and both directions of capacity. A difference
+is calculated only for an unambiguous cycle with matching recorded clock bounds. The
+independent integral holds the previous current between successive sample times. The
+disagreement flag uses a 1 mAh tolerance floor or the difference between the trapezoidal
+and previous-sample integrals, whichever is larger.
+
+For summary-only sources, use `bfl analyze-cycle-summary workbook.xlsx --output cycles.json` or
+`analyze_cycle_summary(input_path, output_path)`. An author worksheet can be mapped in BDS
+and passed as Parquet. These records report the supplied capacities; check-up conditions
+and the cumulative ageing cycle are properties of the test protocol.
+
+Cycle summaries keep timestamp ties in source order, with a warning. Ties contribute no
+elapsed duration. A backward source clock or an initial discharge with no observed
+preceding charge excludes that cycle from comparable capacity evolution.

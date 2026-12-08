@@ -60,9 +60,13 @@ def analyze_cycles(
     summaries: list[dict[str, Any]] = []
     first_cycle_id = cycle_ids[0] if cycle_ids else None
     last_cycle_id = cycle_ids[-1] if cycle_ids else None
+    active = frame.filter(pl.col("current_a").abs() > config.rest_current_threshold_a)
+    initial_discharge_cycle = (
+        active["cycle_index"][0] if active.height and active["current_a"][0] < 0 else None
+    )
     for cycle_id in cycle_ids:
-        cycle_frame = frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s")
-        cycle_py = pyprobe_frame.filter(pl.col("Cycle") == cycle_id).sort("Time [s]")
+        cycle_frame = frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s", maintain_order=True)
+        cycle_py = pyprobe_frame.filter(pl.col("Cycle") == cycle_id).sort("Time [s]", maintain_order=True)
         cycle_capacity, cycle_adapter_details = analysis_capacity(
             cycle_frame,
             sampling_interval_outlier_factor=(config.sampling_interval_outlier_factor),
@@ -79,6 +83,7 @@ def analyze_cycles(
             adapter_details=cycle_adapter_details,
             touches_dataset_start=cycle_id == first_cycle_id,
             touches_dataset_end=cycle_id == last_cycle_id,
+            initial_discharge=cycle_id == initial_discharge_cycle,
             config=config,
             cell_id=cell_id,
             provider_calls=provider_calls,
@@ -781,6 +786,7 @@ def _cycle_record(
     adapter_details: dict[str, Any],
     touches_dataset_start: bool,
     touches_dataset_end: bool,
+    initial_discharge: bool,
     config: AnalysisConfig,
     cell_id: str,
     provider_calls: list[dict[str, Any]],
@@ -802,14 +808,19 @@ def _cycle_record(
     warning_flags: list[str] = []
     if cycle_id_source not in {"source", "joined"}:
         structural_flags.append(f"cycle_id_{cycle_id_source}")
+    if initial_discharge:
+        structural_flags.append("initial_discharge_without_observed_charge")
     if not has_charge:
         structural_flags.append("charge_phase_missing")
     if not has_discharge:
         structural_flags.append("discharge_phase_missing")
     if coverage < minimum_coverage:
         structural_flags.append("integration_coverage_below_policy_minimum")
-    if interval.non_positive_interval_count:
-        structural_flags.append("non_positive_time_interval")
+    acquired = frame.sort("_source_row")["test_time_s"].to_numpy() if "_source_row" in frame else time
+    if np.any(np.diff(acquired) < 0):
+        structural_flags.append("backward_test_time")
+    if np.any(np.diff(time) == 0):
+        warning_flags.append("source_time_ties")
     if interval.sampling_interval_outlier_count:
         warning_flags.append("sampling_interval_outlier")
     if touches_dataset_start and len(current) and abs(current[0]) > config.rest_current_threshold_a:
@@ -1178,7 +1189,7 @@ def _interpolate_checkpoint(
 def _select_cycle(frame: pl.DataFrame, cycle_id: int | None) -> pl.DataFrame:
     if cycle_id is None or "cycle_index" not in frame.columns:
         return frame.sort("test_time_s")
-    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s")
+    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s", maintain_order=True)
 
 
 def _frame_source_interval(frame: pl.DataFrame) -> dict[str, Any]:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from battery_feature_lab import analyze, analyze_eis
+from battery_feature_lab import analyze, analyze_cycle_summary, analyze_eis
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -68,6 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         dest="relaxation_checkpoints_s",
     )
+    command.add_argument("--cycle-summary", type=Path, help="A reported cycle table exported by BDS as Parquet.")
+    summary = subparsers.add_parser("analyze-cycle-summary", help="Read reported cycle totals without raw samples.")
+    summary.add_argument("input_path", type=Path)
+    summary.add_argument("--output", type=Path, required=True)
+    summary.add_argument("--cell-id")
     eis = subparsers.add_parser("analyze-eis", help="Analyze independently identified EIS spectra.")
     eis.add_argument("input_path", type=Path)
     eis.add_argument("--output-dir", type=Path, default=Path("bfl_eis_outputs"))
@@ -88,6 +93,9 @@ def main(argv: list[str] | None = None) -> int:
     """Execute the public CLI."""
 
     args = build_parser().parse_args(argv)
+    if args.command == "analyze-cycle-summary":
+        print(analyze_cycle_summary(args.input_path, args.output, cell_id=args.cell_id))
+        return 0
     if args.command == "analyze-eis":
         result = analyze_eis(
             args.input_path, output_dir=args.output_dir, sheet=args.sheet,
@@ -119,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         voltage_limits_v=tuple(args.voltage_limits_v) if args.voltage_limits_v else None,
         ecm_fit=args.ecm_fit,
         ocv_source=args.ocv_source,
+        cycle_summary=args.cycle_summary,
     )
     for path in result.files:
         print(path)

@@ -337,7 +337,7 @@ def prepare_analysis_frame(frame: pl.DataFrame) -> tuple[pl.DataFrame, dict[str,
     time = frame["test_time_s"].cast(pl.Float64, strict=False)
     valid_time = time.is_not_null() & time.is_finite()
     excluded = frame.filter(~valid_time)
-    usable = frame.filter(valid_time).sort("test_time_s")
+    usable = frame.filter(valid_time).sort("test_time_s", maintain_order=True)
     if usable.is_empty():
         raise ValueError("BDS output has no rows with finite test time")
     excluded_rows = (
