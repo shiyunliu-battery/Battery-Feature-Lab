@@ -20,7 +20,8 @@ _PARAMETER_KEYS = (
     "pulse_max_capacity_fraction", "pulse_min_samples", "pulse_min_group_size",
     "pulse_duration_relative_tolerance", "pulse_block_gap_capacity_fraction",
     "gitt_step_capacity_fraction_min", "gitt_step_capacity_fraction_max",
-    "gitt_rest_to_step_ratio_min", "gitt_min_steps", "low_rate_max_c_rate",
+    "gitt_rest_to_step_ratio_min", "gitt_overlap_min_rest_to_step_ratio",
+    "gitt_overlap_max_c_rate", "gitt_min_steps", "low_rate_max_c_rate",
     "low_rate_min_capacity_fraction", "voltage_limit_tolerance_v",
     "soc_anchor_min_run_fraction", "capacity_agreement_fraction",
 )
@@ -73,8 +74,12 @@ def analyze_test_structure(
         config.policy("soc_anchor_min_run_fraction"),
     )
     c_ref = basis["reference_capacity_ah"]
-    pulses = ts.find_pulses(signal, c_ref, config)
-    gitt = ts.find_gitt(signal, c_ref, pulses["blocks"], config)
+    gitt = ts.find_gitt(signal, c_ref, config)
+    pulses = ts.find_pulses(
+        signal, c_ref, config, cutoff=limits,
+        gitt_steps=frozenset(step["segment"] for group in gitt for step in group),
+    )
+    basis["quality_flags"] = _capacity_flags(basis, config.policy("capacity_agreement_fraction"))
     low_rate = ts.find_low_rate_runs(runs, c_ref, config)
     ocv = ts.ocv_sources(signal, basis["soc"], pulses["blocks"], gitt, low_rate, config)
     choice = ts.choose_ocv(ocv, config.ocv_source)
@@ -103,7 +108,7 @@ def analyze_test_structure(
         first, last = block[0], block[-1]
         socs = [float(soc[p["start"]]) for p in block if np.isfinite(soc[p["start"]])]
         clusters = len({round(s * 20) for s in socs})
-        throughput = float(q_abs[first["start"]])
+        throughput = float(q_abs[first["start"] - 1])
         segs = signal["segments"]
         records.append(
             make_record(
@@ -114,6 +119,12 @@ def analyze_test_structure(
                     "block": number,
                     "kind": "hppc_like" if clusters >= 3 else "pulse_set",
                     "pulse_count": len(block),
+                    "termination_counts": {
+                        status: sum(p["termination"] == status for p in block)
+                        for status in ("timer", "unknown")
+                    },
+                    "soc_scale": basis["scale"],
+                    "soc_basis_quality_flags": basis["quality_flags"],
                     "directions": sorted({p["direction"] for p in block}),
                     "distinct_durations_s": sorted({round(p["duration_s"], 3) for p in block}),
                     "distinct_current_levels": len({round(abs(p["current_a"]), 3) for p in block}),
@@ -124,7 +135,10 @@ def analyze_test_structure(
                     "cumulative_throughput_ah_at_start": throughput,
                     "equivalent_full_cycles_at_start": (
                         throughput / (2.0 * basis["capacity_discharge_ah"])
-                        if basis["capacity_discharge_ah"]
+                        if (
+                            basis["scale"] == "declared_voltage_window"
+                            and not basis["quality_flags"] and basis["capacity_discharge_ah"]
+                        )
                         else None
                     ),
                     "why_a_pulse_test": (
@@ -204,6 +218,7 @@ def analyze_test_structure(
                 source_intervals=[],
                 attributes={
                     "source": name,
+                    "soc_scale": basis["scale"],
                     "used_for_slopes": name == choice,
                     "kind": source["kind"],
                     "branch": source.get("branch"),
@@ -247,7 +262,7 @@ def _capacity_flags(basis, agreement):
 def _soc_record(signal, basis, limits, common, reasons, agreement=0.05):
     c_ref = basis["reference_capacity_ah"]
     capacity_flags = _capacity_flags(basis, agreement)
-    quality_flags = ([] if limits["basis"] != "not_verified" else ["cutoff_voltage_not_verified"]) + capacity_flags
+    quality_flags = ([] if limits["basis"] == "declared" else ["cutoff_voltage_not_verified"]) + capacity_flags
     return make_record(
         record_id="operation.soc_basis",
         record_type="operation.soc_basis",
@@ -257,6 +272,7 @@ def _soc_record(signal, basis, limits, common, reasons, agreement=0.05):
         ],
         attributes={
             "status": basis["status"],
+            "soc_scale": basis["scale"],
             "anchors": basis["anchors"],
             "voltage_limits": basis["limits"],
             "reference_capacity_basis": basis["reference_basis"],

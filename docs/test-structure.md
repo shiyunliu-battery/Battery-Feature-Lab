@@ -13,7 +13,8 @@ A step is a pulse candidate when it is a constant-current step (plateau coeffici
 preceded and followed by a rest (the rest before it at least `max(1 s, 2 dt)`), with no gap in its samples, at least
 3 samples, and moves at most 5 % of the reference capacity. A file holds a pulse test only when at least 3
 candidates share a duration (within 10 % or 1.5 sampling intervals; direction is ignored). So 2 s, 5 s, 20 s and 45 s
-pulses are all pulse tests when they repeat, and one stray step of any length is not. Steps that fail say why in
+pulses are all pulse tests when they repeat, and one stray step of any length is not. Voltage-limited steps are excluded from fitting. A step with unknown termination remains a candidate away from a
+stated voltage limit and is flagged in the fit. Steps that fail say why in
 `operation.rejected_steps` (`current_not_constant`, `fewer_than_3_steps_of_equal_duration`,
 `moves_more_charge_than_a_pulse`, `not_followed_by_rest`, and so on).
 
@@ -23,8 +24,8 @@ currents, rests, state-of-charge levels (5 % bins), and where it sits: cycle ind
 equivalent full cycles at its start.
 
 GITT (`operation.gitt`) is a run of at least 5 regular steps of equal duration that each start from rest, have at
-least 3 samples, move 0.5–25 % of the capacity, and are each followed by a rest at least half as long, outside the
-pulse blocks. The steps follow each other: no charge or discharge of more than a few samples lies between two of them.
+least 3 samples, move 0.5–25 % of the capacity, and are each followed by a rest at least half as long. GITT candidates are evaluated first. Where the
+step also fits the pulse charge fraction, the rest must be at least twice as long and the current at most 1C. The steps follow each other: no charge or discharge of more than a few samples lies between two of them.
 Steps of the same size that are separated by charging or discharging (a pulse repeated in every cycle, or the
 one-sample step a cycler logs when a discharge reaches its cutoff) are not a titration. A low-rate run
 (`operation.low_rate_run`) holds at least 80 % of the capacity at C/10 or less.
@@ -49,13 +50,10 @@ step current across such a gap adds 25 mAh to every step (0.5 Ah over a 19-level
 `capacity_differs_between_repeats` when the measured capacities differ by more than 5 % (`capacity_agreement_fraction`);
 the capacity and the state of charge built on it are then a doubtful basis, and the record says so.
 
-Whether an end voltage is the cell's cutoff is decided from the limits given (`voltage_limits_v`, or
-`--voltage-limits-v LOWER UPPER`) with a tolerance of 0.02 V. Without limits they are inferred only when at least two
-large runs end at the same voltage; otherwise the record says `not verified` and no run anchors the scale
-(`operation.soc_basis`, `cutoff_confirmation`). The end voltage of a run that sets its own limit proves nothing, so when
-the limits are neither declared nor repeated the anchors are still placed, from the ends of the large runs, but the
-status is `anchored_on_unverified_end_voltages`, the record carries the flag `cutoff_voltage_not_verified`, and every
-fit built on that basis carries `soc_basis_cutoffs_not_verified`. Declare the limits to remove the doubt.
+Explicitly declared voltage limits define the SOC window. Repeated run endpoints can define an observed window
+only, even when the endpoint measurements agree. The SOC, OCV and ECM records carry that scale, and the ECM
+records carry the SOC basis warnings. EFC is emitted only with a declared window and a consistent measured
+discharge capacity.
 
 ## Open-circuit voltage
 
@@ -68,7 +66,8 @@ for the slope and the fits; `--ocv-source` overrides it. Each is a `response.ocv
 Each pulse is a fit unit; where the rests between a block's pulses fall into two clearly separate groups (the longest at least 3 times the shortest) the pulses joined by the short rests are fitted together as one unit of at most 4.
 BFL fits a first- and a second-order Thevenin circuit with PyBOP (`pybamm.equivalent_circuit.Thevenin`, `pybop.Problem`
 with an RMSE cost, `SciPyMinimize`), from the relaxed state before the pulse, with the open-circuit voltage slope read
-from the state-of-charge basis. At most 40 units per file, evenly chosen. No ΔV/ΔI computation is involved.
+from the state-of-charge basis. At most 40 units per file are evenly selected. The first-pulse ΔV/ΔI sets search bounds. Published resistance
+comes from the fit. Current edge knots are separate from the measured voltage targets.
 
 An order is provided only when every parameter is determined: three starts agree; no value is at its bound; the rest
 before the pulse is at least 3 time constants and the window at least 2; the branch exceeds 3 times the voltage noise;

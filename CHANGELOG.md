@@ -18,8 +18,21 @@
 - First- and second-order equivalent-circuit fits of each pulse with PyBOP (`response.ecm_fit`,
   `response.ecm_summary`; optional `ecm` extra, `ecm_fit="off"` / `--ecm-fit off`). An order is provided only when
   every parameter is determined; otherwise it has no stored value and carries its reasons.
-- The thresholds are first-choice defaults awaiting domain review. The apparent DC resistance records
+- Retain measured voltage targets separately from the simulation current input. Mark inferred SOC windows and
+  ambiguous pulse termination so downstream consumers can distinguish their evidence. The detection thresholds
+  are provisional. The apparent DC resistance records
   (`response.current_step`, `response.pulse_resistance`) are unchanged.
+
+## 0.11.2 — 2026-12-07
+
+- Require Battery Data Steward 0.7.8 or later (`>=0.7.8,<0.8`; before, `>=0.7.0`). BDS 0.7.8 records the
+  requested and effective current signs and keeps measured current when a conversion is unverified, traces
+  NEWARE clock columns to their inputs, runs sampling checks on positive intervals when equal timestamps
+  are the only non-increasing ones, and adds readers for BioLogic PEIS `.mpr` version 11, Digatron, Gamry
+  and Scienlab exports. BFL's code is unchanged: its tests pass on BDS 0.7.8, and five raw tester exports
+  (Maccor, BioLogic, Elektro-Automatik, Neware, Arbin) give the same analysis results as with BDS 0.7.6
+  and 0.7.7 through Battery Context.
+- The development lock holds BDS 0.7.8 (it held 0.7.2), so CI tests the release's own dependency.
 
 ## 0.11.1 — 2026-12-02
 

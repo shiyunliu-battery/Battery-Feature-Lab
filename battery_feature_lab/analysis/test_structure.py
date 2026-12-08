@@ -23,6 +23,8 @@ from battery_feature_lab.analysis.operation import _phase_segments
 from battery_feature_lab.analysis.schema import AnalysisConfig
 
 ACTIVE = ("charge", "discharge")
+TIME_ENDS = {"time", "timer", "time limit", "time_limit", "duration"}
+VOLTAGE_ENDS = {"voltage", "voltage limit", "voltage_limit", "voltage cutoff", "voltage_cutoff"}
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -60,6 +62,10 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
         if "cycle_index" in frame.columns
         else None
     )
+    termination = (
+        frame["step_termination_reason"].cast(pl.String, strict=False).to_list()
+        if "step_termination_reason" in frame.columns else None
+    )
     segments: list[dict[str, Any]] = []
     for number, phase in enumerate(phases):
         i0, i1 = phase["start"], phase["end"]
@@ -72,13 +78,21 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
             float(np.nanstd(inner) / max(abs(plateau), 1e-12)) if inner.size else float("nan")
         )
         before = q_signed[i0 - 1] if i0 > 0 else 0.0
+        end_reason = str(termination[last] or "").strip().lower() if termination else ""
+        if end_reason in TIME_ENDS:
+            end_reason = "timer"
+        elif end_reason in VOLTAGE_ENDS:
+            end_reason = "voltage_limit"
+        else:
+            end_reason = "unknown"
         segments.append(
             {
                 "number": number,
                 "phase": phase["phase"],
                 "start": i0,
                 "end": i1,
-                "duration_s": float(phase["duration_s"]),
+                "duration_s": float(t[last] + dt[last] - t[i0]),
+                "termination": end_reason,
                 "samples": int(i1 - i0),
                 "current_a": plateau,
                 "current_cv": plateau_cv,
@@ -170,7 +184,9 @@ def voltage_limits(
     if declared is not None:
         low, high = sorted(float(x) for x in declared)
         return {"lower_v": low, "upper_v": high, "basis": "declared", "tolerance_v": tolerance_v}
-    big = [r for r in runs if r["q_abs_ah"] >= 0.5 * max((x["q_abs_ah"] for x in runs), default=0)]
+    eligible = [r for r in runs if not r["has_time_gap"] and np.isfinite(r["v_end"])]
+    largest = max((r["q_abs_ah"] for r in eligible), default=0.0)
+    big = [r for r in eligible if r["q_abs_ah"] > 0 and r["q_abs_ah"] >= 0.5 * largest]
     upper_ends = sorted(r["v_end"] for r in big if r["phase"] == "charge")
     lower_ends = sorted(r["v_end"] for r in big if r["phase"] == "discharge")
     result: dict[str, Any] = {
@@ -190,7 +206,9 @@ def voltage_limits(
         members = [v for v in lower_ends if v - bottom <= tolerance_v]
         result["lower_v"] = float(np.median(members))
         agreed += len(members) >= 2
-    if result["upper_v"] is not None and result["lower_v"] is not None and agreed == 2:
+    if upper_ends and lower_ends and result["upper_v"] <= result["lower_v"]:
+        return {"lower_v": None, "upper_v": None, "basis": "not_verified", "tolerance_v": tolerance_v}
+    if upper_ends and lower_ends and agreed == 2:
         result["basis"] = "inferred_from_repeated_run_ends"
     return result
 
@@ -274,7 +292,7 @@ def soc_basis(
         # status says so.
         status = (
             "anchored_by_measured_full_charge_and_discharge"
-            if limits["basis"] != "not_verified"
+            if limits["basis"] == "declared"
             else "anchored_on_unverified_end_voltages"
         )
         if status != "anchored_by_measured_full_charge_and_discharge":
@@ -290,9 +308,9 @@ def soc_basis(
         for group in groups:
             lo, hi = group[0]["index"], group[-1]["index"]
             if hi > lo and reference:
-                soc[lo : hi + 1] = np.clip(
-                    group[0]["soc"] + (q[lo : hi + 1] - q[lo]) / reference, 0.0, 1.0
-                )
+                soc[lo : hi + 1] = group[0]["soc"] + (q[lo : hi + 1] - q[lo]) / reference
+                for anchor in group:
+                    soc[anchor["index"]] = anchor["soc"]
         first, last = intervals[0], intervals[-1]
         slope_first = (first["to_soc"] - first["from_soc"]) / (
             q[first["end_index"]] - q[first["start_index"]]
@@ -314,6 +332,7 @@ def soc_basis(
         reasons.append("only_one_anchor_and_no_nominal_capacity")
     return {
         "status": status,
+        "scale": "declared_voltage_window" if limits["basis"] == "declared" else "observed_window_only",
         "reasons": reasons,
         "anchors": [
             {"soc": a["soc"], "index": a["index"], "time_s": float(signal["t"][a["index"]])}
@@ -355,6 +374,9 @@ def find_pulses(
     signal: dict[str, Any],
     reference_capacity_ah: float | None,
     config: AnalysisConfig,
+    *,
+    cutoff: dict[str, Any] | None = None,
+    gitt_steps: frozenset[int] = frozenset(),
 ) -> dict[str, Any]:
     """Pulse candidates, the groups that make them a test, and the blocks of such groups."""
 
@@ -370,8 +392,20 @@ def find_pulses(
     for index, seg in enumerate(segs):
         if seg["phase"] not in ACTIVE or index == 0 or index == len(segs) - 1:
             continue
+        if index in gitt_steps:
+            continue
         before, after = segs[index - 1], segs[index + 1]
         reasons = []
+        termination = seg["termination"]
+        if termination == "voltage_limit":
+            reasons.append("step_ended_on_voltage_limit")
+        elif termination == "unknown" and cutoff and cutoff["basis"] == "declared":
+            tol = cutoff["tolerance_v"]
+            if (
+                (seg["phase"] == "charge" and seg["v_end"] >= cutoff["upper_v"] - tol)
+                or (seg["phase"] == "discharge" and seg["v_end"] <= cutoff["lower_v"] + tol)
+            ):
+                reasons.append("termination_ambiguous_at_declared_voltage_limit")
         if before["phase"] != "rest":
             continue  # a step that does not start from rest is not a pulse candidate at all
         if after["phase"] != "rest":
@@ -396,6 +430,7 @@ def find_pulses(
             "dt_s": seg["duration_s"] / max(seg["samples"], 1),
             "rest_before_s": before["duration_s"],
             "rest_after_s": after["duration_s"],
+            "termination": termination,
             "start": seg["start"],
             "end": seg["end"],
             "reasons": reasons,
@@ -434,11 +469,9 @@ def find_pulses(
 def find_gitt(
     signal: dict[str, Any],
     reference_capacity_ah: float | None,
-    pulse_blocks: list[list[dict[str, Any]]],
     config: AnalysisConfig,
 ) -> list[list[dict[str, Any]]]:
-    """Regular constant-current steps, each followed by a long rest, that are not part of a pulse
-    test: the steps of a galvanostatic intermittent titration."""
+    """Find consecutive titration-like steps before grouping ordinary pulses."""
 
     segs = signal["segments"]
     capacity = reference_capacity_ah
@@ -449,7 +482,10 @@ def find_gitt(
     rest_ratio = config.policy("gitt_rest_to_step_ratio_min")
     min_group = int(config.policy("gitt_min_steps"))
     min_samples = int(config.policy("pulse_min_samples"))
-    taken = [(b[0]["start"], b[-1]["end"]) for b in pulse_blocks if b]
+    pulse_fraction = config.policy("pulse_max_capacity_fraction")
+    overlap_rest = config.policy("gitt_overlap_min_rest_to_step_ratio")
+    overlap_rate = config.policy("gitt_overlap_max_c_rate")
+    plateau_cv = config.policy("current_step_plateau_cv_max")
     candidates = []
     for index, seg in enumerate(segs[:-1]):
         if seg["phase"] not in ACTIVE or seg["has_time_gap"] or index == 0:
@@ -458,7 +494,7 @@ def find_gitt(
         # cycler logs when a discharge reaches the cutoff voltage is neither.
         if segs[index - 1]["phase"] != "rest" or seg["samples"] < min_samples:
             continue
-        if any(a <= seg["start"] < b for a, b in taken):
+        if seg["termination"] == "voltage_limit":
             continue
         after = segs[index + 1]
         fraction = seg["q_abs_ah"] / capacity
@@ -467,7 +503,14 @@ def find_gitt(
             and after["phase"] == "rest"
             and after["duration_s"] >= rest_ratio * seg["duration_s"]
             and np.isfinite(seg["current_cv"])
-            and seg["current_cv"] <= config.policy("current_step_plateau_cv_max")
+            and seg["current_cv"] <= plateau_cv
+            and (
+                fraction > pulse_fraction
+                or (
+                    abs(seg["current_a"]) <= overlap_rate * capacity
+                    and after["duration_s"] >= overlap_rest * seg["duration_s"]
+                )
+            )
         ):
             candidates.append(
                 {
@@ -494,7 +537,13 @@ def find_gitt(
         ordered = sorted(group, key=lambda x: x["segment"])
         chains: list[list[dict[str, Any]]] = []
         for item in ordered:
-            if chains and not _active_between(segs, chains[-1][-1]["segment"], item["segment"], min_samples):
+            previous = chains[-1][-1] if chains else None
+            if (
+                previous is not None
+                and previous["direction"] == item["direction"]
+                and np.isclose(previous["current_a"], item["current_a"], rtol=plateau_cv)
+                and not _active_between(segs, previous["segment"], item["segment"], min_samples)
+            ):
                 chains[-1].append(item)
             else:
                 chains.append([item])
@@ -649,6 +698,6 @@ def ocv_slope_v_per_soc(source: dict[str, Any] | None, soc: float, half_width: f
         order = np.argsort(np.abs(s - soc))[:3]
         near = np.zeros_like(near)
         near[order] = True
-    if np.ptp(s[near]) <= 0:
+    if near.sum() < 3 or np.ptp(s[near]) <= 0 or not s.min() <= soc <= s.max():
         return None
     return float(np.polyfit(s[near], v[near], 1)[0])

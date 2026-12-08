@@ -112,41 +112,42 @@ def _unit_window(signal: dict[str, Any], unit: dict[str, Any], post_cap_s: float
     )
     transition[0] = False
     tw, iw, vw = tw[~transition], iw[~transition], vw[~transition]
-    # Hold the old current until the sample at which the new one is first recorded. Without this the
-    # simulator interpolates linearly across the (often long) rest sampling interval before an edge.
-    change = np.flatnonzero(np.abs(np.diff(iw)) > 0.05 * plateau) + 1
-    if change.size:
-        hold_t = tw[change] - 1e-3
-        hold_i = iw[change - 1]
-        hold_v = vw[change - 1]  # the voltage just before the edge is the one before it
-        tw = np.insert(tw, change, hold_t)
-        iw = np.insert(iw, change, hold_i)
-        vw = np.insert(vw, change, hold_v)
-    tw, iw, vw = _thin(tw, iw, vw, max_points=int(MAX_WINDOW_POINTS), edge_samples=6)
-    return {"t": tw - tw[0], "i": iw, "v": vw, "start": start, "end": end}
+    if tw.size < 10:
+        return None
+    edges = np.flatnonzero(np.abs(np.diff(iw)) > 0.05 * plateau) + 1
+    selected = _thin_indices(tw.size, edges)
+    drive = np.union1d(selected, np.r_[edges - 1, edges])
+    # Step-hold knots belong only to the current input, never the voltage target.
+    hold_t = tw[edges] - np.minimum(1e-3, (tw[edges] - tw[edges - 1]) / 2)
+    drive_t = np.r_[tw[drive], hold_t]
+    drive_i = np.r_[iw[drive], iw[edges - 1]]
+    order = np.argsort(drive_t)
+    return {
+        "t": tw[selected] - tw[0], "v": vw[selected],
+        "drive_t": drive_t[order] - tw[0], "drive_i": drive_i[order],
+        "sample_interval_s": float(np.median(np.diff(tw))),
+        "start": start, "end": end,
+    }
 
 
 MAX_WINDOW_POINTS = 500
 
 
-def _thin(t, i, v, *, max_points: int, edge_samples: int):
-    """At most about ``max_points`` samples: every sample near a change of current is kept, the
-    others are thinned evenly. The fit cost grows with the samples; the information does not."""
+def _thin_indices(count: int, edges: np.ndarray) -> np.ndarray:
+    """Keep voltage samples around significant current edges and thin the rest."""
 
-    n = len(t)
-    if n <= max_points:
-        return t, i, v
-    keep = np.zeros(n, dtype=bool)
+    if count <= MAX_WINDOW_POINTS:
+        return np.arange(count)
+    keep = np.zeros(count, dtype=bool)
     keep[0] = keep[-1] = True
-    change = np.flatnonzero(np.abs(np.diff(i)) > 0) + 1
-    for c in change:
-        keep[max(c - 1, 0) : c + edge_samples] = True
-    remaining = max(max_points - int(keep.sum()), 20)
+    for edge in edges:
+        keep[max(edge - 2, 0) : edge + 6] = True
+    remaining = max(MAX_WINDOW_POINTS - int(keep.sum()), 0)
     others = np.flatnonzero(~keep)
     if others.size > remaining:
-        others = others[np.unique(np.linspace(0, others.size - 1, remaining).round().astype(int))]
+        others = others[np.linspace(0, others.size - 1, remaining).round().astype(int)]
     keep[others] = True
-    return t[keep], i[keep], v[keep]
+    return np.flatnonzero(keep)
 
 
 def _nearest_level(value: float, unit: dict[str, Any]) -> float:
@@ -194,6 +195,7 @@ def _fit_once(
     slope_v_per_soc: float,
     temperature_c: float,
 ) -> dict[str, float]:
+    import pybamm
     import pybop
 
     model, pv = _make_model_and_values(
@@ -204,16 +206,11 @@ def _fit_once(
         pv[name] = pybop.Parameter(
             distribution=pybop.LogUniform(lo, hi), initial_value=float(np.clip(value, lo, hi))
         )
-    discharge_positive = -window["i"]
-    dataset = pybop.Dataset(
-        {
-            "Time [s]": window["t"],
-            "Current function [A]": discharge_positive,
-            "Current [A]": discharge_positive,
-            "Voltage [V]": window["v"],
-        }
+    pv["Current function [A]"] = pybamm.Interpolant(
+        window["drive_t"], -window["drive_i"], pybamm.t, interpolator="linear"
     )
-    simulator = pybop.pybamm.Simulator(model, parameter_values=pv, protocol=dataset)
+    dataset = pybop.Dataset({"Time [s]": window["t"], "Voltage [V]": window["v"]})
+    simulator = pybop.pybamm.Simulator(model, parameter_values=pv, protocol=window["t"])
     problem = pybop.Problem(simulator, pybop.RootMeanSquaredError(dataset))
     optimiser = pybop.SciPyMinimize(
         problem, pybop.SciPyMinimizeOptions(method="Nelder-Mead", maxiter=4000)
@@ -390,7 +387,6 @@ def analyze_ecm(
 ) -> list[dict[str, Any]]:
     """One record per fit unit and order."""
 
-    ok, why = pybop_available()
     base_limits = [
         (
             "The unit is simulated from a relaxed state: a parameter whose time constant is not "
@@ -406,6 +402,7 @@ def analyze_ecm(
     blocks = pulse_structure["blocks"]
     if not blocks:
         return []
+    ok, why = pybop_available()
     if not ok:
         return [
             make_record(
@@ -462,6 +459,7 @@ def analyze_ecm(
                 "direction": p["direction"],
                 "current_a": float(p["current_a"]),
                 "duration_s": float(p["duration_s"]),
+                "termination": p["termination"],
             }
             for p in unit["pulses"]
         ]
@@ -472,6 +470,8 @@ def analyze_ecm(
                         cell_id, unit_id, unit, order, interval, pulses, soc_start, None, None,
                         versions, config, base_limits,
                         not_provided=["too_few_finite_samples_in_the_window"],
+                        ocv_choice=ocv_choice, capacity=capacity, rest_before=rest_before,
+                        total_units=total_units, fitted_units=len(units), soc_info=soc_info,
                     )
                 )
             continue
@@ -479,7 +479,7 @@ def analyze_ecm(
         plateau = max(abs(p["current_a"]) for p in unit["pulses"])
         # Total resistance of the first pulse: voltage change over the pulse divided by its current.
         r_total = abs(float(signal["v"][first["end"] - 1]) - v_pre) / abs(first["current_a"])
-        dt = float(np.median(np.diff(window["t"])))
+        dt = window["sample_interval_s"]
         t_obs = float(window["t"][-1])
         notes: list[str] = []
         usable_slope = slope is not None and capacity is not None and capacity_measured
@@ -511,7 +511,7 @@ def analyze_ecm(
                     fits, versions, config, base_limits, notes=notes, delta_v=delta_v,
                     ocv_choice=ocv_choice, slope=slope if usable_slope else None, capacity=capacity,
                     rest_before=rest_before, total_units=total_units, fitted_units=len(units),
-                    temperature_c=temp, soc_info=soc_info,
+                    soc_info=soc_info,
                 )
             )
     return records
@@ -524,7 +524,7 @@ def _temperature_c(signal: dict[str, Any], index: int) -> float:
 def _record(
     cell_id, unit_id, unit, order, interval, pulses, soc_start, window, fits, versions, config,
     limits, *, not_provided=None, notes=None, delta_v=None, ocv_choice=None, slope=None,
-    capacity=None, rest_before=None, total_units=None, fitted_units=None, temperature_c=None,
+    capacity=None, rest_before=None, total_units=None, fitted_units=None,
     soc_info=None,
 ):
     reasons: list[str] = list(not_provided or [])
@@ -598,9 +598,15 @@ def _record(
                 )
     attributes["provided"] = provided
     attributes["not_provided_reasons"] = sorted(set(reasons))
-    unverified = bool(soc_info) and soc_info["status"] == "anchored_on_unverified_end_voltages"
+    quality_flags = set(reasons)
+    if any(p.get("termination") == "unknown" for p in pulses):
+        quality_flags.add("pulse_termination_unverified")
     if soc_info is not None:
         attributes["soc_basis"] = soc_info["status"]
+        attributes["soc_scale"] = soc_info["scale"]
+        quality_flags.update(soc_info.get("quality_flags", []))
+        if soc_info["scale"] == "observed_window_only":
+            quality_flags.add("soc_basis_cutoffs_not_verified")
     return make_record(
         record_id=f"response.ecm_fit:{unit_id}:o{order}",
         record_type="response.ecm_fit",
@@ -623,8 +629,8 @@ def _record(
         },
         applicability_status="applicable" if provided else "not_computable",
         applicability_reasons=sorted(set(reasons)),
-        quality_status="warning" if (not provided or unverified) else "ok",
-        quality_flags=sorted(set(reasons) | ({"soc_basis_cutoffs_not_verified"} if unverified else set())),
+        quality_status="warning" if quality_flags or not provided else "ok",
+        quality_flags=sorted(quality_flags),
         interpretation_limits=limits,
     )
 

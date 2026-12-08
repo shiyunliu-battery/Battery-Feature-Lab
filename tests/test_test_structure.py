@@ -142,15 +142,14 @@ def test_anchors_on_end_voltages_that_nothing_confirms_are_named_as_such():
 def test_gitt_is_found_and_its_steps_are_not_pulses():
     signal, _, _, basis = structure(syn.gitt_file())
     pulses = ts.find_pulses(signal, basis["reference_capacity_ah"], CONFIG)
-    groups = ts.find_gitt(signal, basis["reference_capacity_ah"], pulses["blocks"], CONFIG)
+    groups = ts.find_gitt(signal, basis["reference_capacity_ah"], CONFIG)
     assert pulses["accepted"] == []
     assert len(groups) == 1 and len(groups[0]) == 8
 
 
 def test_equal_steps_separated_by_charging_are_not_one_titration():
     signal, _, _, basis = structure(syn.repeated_step_file())
-    pulses = ts.find_pulses(signal, basis["reference_capacity_ah"], CONFIG)
-    assert ts.find_gitt(signal, basis["reference_capacity_ah"], pulses["blocks"], CONFIG) == []
+    assert ts.find_gitt(signal, basis["reference_capacity_ah"], CONFIG) == []
 
 
 def test_low_rate_runs_are_found_and_both_branches_are_averaged():
@@ -205,3 +204,55 @@ def test_policy_names_are_validated():
     with pytest.raises(ValueError):
         AnalysisConfig(ocv_source="nonsense")
     assert np.isclose(CONFIG.policy("pulse_max_capacity_fraction"), 0.05)
+
+
+def test_small_titration_steps_take_precedence_over_generic_pulses():
+    rec = syn.Recorder()
+    rec.step(180, 0.0, 1.0)
+    for _ in range(5):
+        rec.step(30, -1.0, 1.0)
+        rec.step(180, 0.0, 1.0)
+    signal = ts.build_signal(rec.frame(), CONFIG)
+    (group,) = ts.find_gitt(signal, 1.0, CONFIG)
+    pulses = ts.find_pulses(signal, 1.0, CONFIG, gitt_steps=frozenset(p["segment"] for p in group))
+    assert len(group) == 5
+    assert not pulses["accepted"]
+
+
+def test_voltage_terminated_steps_cannot_be_used_as_timed_pulses():
+    import polars as pl
+
+    frame = syn.pulse_file([5.0] * 6).with_columns(
+        pl.lit("voltage_limit").alias("step_termination_reason")
+    )
+    signal, _, _, basis = structure(frame)
+    pulses = ts.find_pulses(signal, basis["reference_capacity_ah"], CONFIG)
+    assert not pulses["accepted"]
+    assert any("step_ended_on_voltage_limit" in p["reasons"] for p in pulses["rejected"])
+
+
+def test_repeated_undeclared_limits_keep_an_observed_window_basis():
+    config = AnalysisConfig()
+    _, _, limits, basis = structure(syn.low_rate_file(), config)
+    assert limits["basis"] == "inferred_from_repeated_run_ends"
+    assert basis["status"] == "anchored_on_unverified_end_voltages"
+    assert basis["scale"] == "observed_window_only"
+
+
+def test_ecm_only_adds_current_knots_and_thins_around_meaningful_edges():
+    from battery_feature_lab.analysis.ecm_fit import _unit_window
+
+    t = np.linspace(0.0, 30.0, 3001)
+    current = np.where((t >= 5.0) & (t < 15.0), -2.0, 0.0)
+    current += 1e-4 * np.sin(t)
+    voltage = 3.7 + 0.01 * current
+    signal = {"t": t, "i": current, "v": voltage, "segments": [
+        {}, {}, {"duration_s": 15.0, "end": 3001},
+    ]}
+    unit = {"pulses": [{"start": 500, "end": 1500, "segment": 1, "current_a": -2.0}]}
+    window = _unit_window(signal, unit, 600.0)
+    assert window is not None
+    assert len(window["t"]) == len(window["v"]) == 500
+    assert len(window["drive_t"]) > len(window["t"])
+    assert np.all(np.diff(window["drive_t"]) > 0)
+    assert np.all(np.isin(window["v"], voltage))

@@ -95,6 +95,8 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "gitt_step_capacity_fraction_min": 0.005,
     "gitt_step_capacity_fraction_max": 0.25,
     "gitt_rest_to_step_ratio_min": 0.5,
+    "gitt_overlap_min_rest_to_step_ratio": 2.0,
+    "gitt_overlap_max_c_rate": 1.0,
     "gitt_min_steps": 5.0,
     "low_rate_max_c_rate": 0.1,
     "low_rate_min_capacity_fraction": 0.8,
