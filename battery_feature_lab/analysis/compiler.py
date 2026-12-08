@@ -620,6 +620,8 @@ def _prepare_output_directory(output_dir: Path, report_filename: str) -> None:
         "analysis_evidence.json",
         "analysis_validation.json",
     }
+    if report_filename == "bds_conversion_report.json":
+        expected.add("normalized_data.bdf.parquet.conversion-report.json")
     if output_dir.exists():
         extras = sorted(path.name for path in output_dir.iterdir() if path.name not in expected)
         if extras:
