@@ -37,6 +37,12 @@ Raw files are standardized by Battery Data Steward (BDS). Existing formal Batter
 internal quantity names and retain their provider-native report; neither route silently falls back
 to the other after a provider error.
 
+The BDS handoff requires evidence that current is charge-positive: the source convention (BDS adapter, mapping
+profile or status column), or BDS's adjacent-pair check finding, with high confidence, that the voltage moves with
+the current. A check that finds the voltage moving against the current refuses the handoff
+(`current-sign-contradicted`); without either evidence it is refused as `current-sign-unverified`. Then review the
+source convention and supply a verified charge-positive BDF artifact.
+
 ## BDS distribution migration
 
 The source dependency now uses `battery-data-steward>=0.7.0,<0.8`; `uv.lock`

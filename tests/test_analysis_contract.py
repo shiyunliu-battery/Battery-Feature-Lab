@@ -249,12 +249,38 @@ def test_schema_validation_rejects_non_finite_numbers() -> None:
     assert errors == ["$/value: non-finite number nan is not valid JSON"]
 
 
+@pytest.mark.parametrize("with_voltage", [True, False])
+def test_unverified_current_does_not_reach_analysis(tmp_path: Path, with_voltage: bool) -> None:
+    source = tmp_path / "pack.csv"
+    columns = {"Time [s]": [0, 1, 2], "Current [A]": [-1.0, -1.0, -1.0]}
+    if with_voltage:
+        columns["Voltage [V]"] = [6.0, 6.1, 6.2]
+    pl.DataFrame(columns).write_csv(source)
+    output = tmp_path / "out"
+
+    with pytest.raises(ValueError, match="current-sign-unverified"):
+        bfl.analyze(source, output)
+
+    assert list(output.iterdir()) == []
+
+
+def test_bdf_with_unverified_bds_report_is_refused(tmp_path: Path) -> None:
+    source = tmp_path / "pack.csv"
+    source.write_text("Time [s],Voltage [V],Current [A]\n0,6,-1\n1,6.1,-1\n2,6.2,-1\n")
+    artifact = tmp_path / "pack.bdf.parquet"
+    report_path = artifact.with_suffix(".parquet.conversion-report.json")
+    bds.convert(source, artifact, format="parquet", target="bdf", report_path=report_path)
+
+    with pytest.raises(ValueError, match="current-sign-unverified"):
+        bfl.analyze(artifact, tmp_path / "out")
+
+
 def test_time_current_partial_handoff_keeps_current_analysis_and_skips_pyprobe(
     tmp_path: Path, monkeypatch
 ) -> None:
     source = tmp_path / "current_only.csv"
     source.write_text(
-        "Test Time (s),Current (A)\n0,0\n1,1\n2,-1\n3,0\n",
+        "Test Time (s),Current (A),Step Type\n0,0,Rest\n1,1,Charge\n2,-1,Discharge\n3,0,Rest\n",
         encoding="utf-8",
     )
 
@@ -301,11 +327,12 @@ def test_adding_voltage_enriches_results_without_changing_current_metrics(tmp_pa
     current_only = tmp_path / "current.csv"
     enriched = tmp_path / "enriched.csv"
     current_only.write_text(
-        "Test Time (s),Current (A)\n0,0\n1,1\n2,-1\n3,0\n",
+        "Test Time (s),Current (A),Step Type\n0,0,Rest\n1,1,Charge\n2,-1,Discharge\n3,0,Rest\n",
         encoding="utf-8",
     )
     enriched.write_text(
-        "Test Time (s),Current (A),Voltage (V)\n0,0,3.0\n1,1,3.1\n2,-1,3.2\n3,0,3.1\n",
+        "Test Time (s),Current (A),Voltage (V),Step Type\n"
+        "0,0,3.0,Rest\n1,1,3.1,Charge\n2,-1,3.2,Discharge\n3,0,3.1,Rest\n",
         encoding="utf-8",
     )
     partial = bfl.analyze(current_only, tmp_path / "partial")
@@ -346,7 +373,7 @@ def test_output_directory_reuse_refuses_unrelated_files(vendor_csv: Path, tmp_pa
 def test_analysis_policy_is_validated_and_serialized(tmp_path: Path) -> None:
     source = tmp_path / "current.csv"
     source.write_text(
-        "Test Time (s),Current (A)\n0,0\n1,1\n2,-1\n3,0\n",
+        "Test Time (s),Current (A),Step Type\n0,0,Rest\n1,1,Charge\n2,-1,Discharge\n3,0,Rest\n",
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="unknown analysis_policy keys"):
@@ -370,7 +397,7 @@ def test_analysis_policy_is_validated_and_serialized(tmp_path: Path) -> None:
 def test_run_id_is_independent_of_output_location(tmp_path: Path) -> None:
     source = tmp_path / "current.csv"
     source.write_text(
-        "Test Time (s),Current (A)\n0,0\n1,1\n2,-1\n3,0\n",
+        "Test Time (s),Current (A),Step Type\n0,0,Rest\n1,1,Charge\n2,-1,Discharge\n3,0,Rest\n",
         encoding="utf-8",
     )
 
