@@ -16,6 +16,7 @@ CORE_TYPES = {
     "operation.soc_basis",
     "operation.pulse_block",
     "operation.gitt",
+    "response.gitt_ocv",
     "operation.low_rate_run",
     "response.ocv_source",
     "response.ecm_summary",

@@ -20,7 +20,17 @@ import numpy as np
 import polars as pl
 
 from battery_feature_lab.analysis.operation import _phase_segments
+from battery_feature_lab.analysis.response import _end_drift
 from battery_feature_lab.analysis.schema import AnalysisConfig
+
+WEPPNER_HUGGINS = "https://doi.org/10.1149/1.2133112"
+PYPROBE = (
+    "https://github.com/ImperialCollegeLondon/PyProBE/blob/"
+    "755bb00aa883f3b0cbaf3c225a975701fdcb08ca/pyprobe/analysis/pulsing.py"
+)
+CELLPY_GITT = (
+    "https://github.com/jepegit/cellpy/blob/430a4da7d00a49ce92b203bd95f02bfe5c2866f4/examples/05_GITT.ipynb"
+)
 
 ACTIVE = ("charge", "discharge")
 TIME_ENDS = {"time", "timer", "time limit", "time_limit", "duration"}
@@ -289,8 +299,11 @@ def soc_basis(
         reference = float(nominal_capacity_ah)
         reference_basis = "nominal capacity supplied by the caller"
     else:
-        reference = float(largest) if largest > 0 else None
-        reference_basis = "largest single run in the file (no anchor, no nominal capacity)"
+        # Charge moved in steps (a titration) is larger than any one run: the swing of the net charge is
+        # never smaller than the largest run and covers the whole titration.
+        swing = float(np.ptp(q)) if q.size else 0.0
+        reference = swing if swing > 0 else None
+        reference_basis = "largest swing of the net charge in the file (no anchor, no nominal capacity)"
     n = len(q)
     soc = np.full(n, np.nan)
     status = "not_available"
@@ -505,23 +518,23 @@ def find_gitt(
             continue
         # A titration step starts from rest and is a step in its own right: the one-sample step that a
         # cycler logs when a discharge reaches the cutoff voltage is neither.
-        if segs[index - 1]["phase"] != "rest" or seg["samples"] < min_samples:
+        before, after = rest_span(segs, index, -1), rest_span(segs, index, 1)
+        if before is None or after is None or seg["samples"] < min_samples:
             continue
         if seg["termination"] == "voltage_limit":
             continue
-        after = segs[index + 1]
+        rest_after_s = sum(s["duration_s"] for s in segs[after[0] : after[1] + 1])
         fraction = seg["q_abs_ah"] / capacity
         if (
             low <= fraction <= high
-            and after["phase"] == "rest"
-            and after["duration_s"] >= rest_ratio * seg["duration_s"]
+            and rest_after_s >= rest_ratio * seg["duration_s"]
             and np.isfinite(seg["current_cv"])
             and seg["current_cv"] <= plateau_cv
             and (
                 fraction > pulse_fraction
                 or (
                     abs(seg["current_a"]) <= overlap_rate * capacity
-                    and after["duration_s"] >= overlap_rest * seg["duration_s"]
+                    and rest_after_s >= overlap_rest * seg["duration_s"]
                 )
             )
         ):
@@ -533,7 +546,10 @@ def find_gitt(
                     "current_a": seg["current_a"],
                     "q_abs_ah": seg["q_abs_ah"],
                     "dt_s": seg["duration_s"] / max(seg["samples"], 1),
-                    "rest_after_s": after["duration_s"],
+                    "step_index": seg["step_index"],
+                    "rest_before": before,
+                    "rest_after": after,
+                    "rest_after_s": rest_after_s,
                     "start": seg["start"],
                     "end": seg["end"],
                 }
@@ -572,6 +588,73 @@ def _active_between(segs: list[dict[str, Any]], first: int, second: int, min_sam
     )
 
 
+def rest_span(segs: list[dict[str, Any]], index: int, step: int) -> tuple[int, int] | None:
+    """The rest next to segment ``index`` (``step`` -1: before it, 1: after it) as its first and last segment.
+    A cycler can split one rest into several programme steps (a rest repeated until the voltage settles);
+    the cell rests throughout, so the pieces are one rest. None when no rest is adjacent."""
+
+    edge = index + step
+    if not 0 <= edge < len(segs) or segs[edge]["phase"] != "rest":
+        return None
+    far = edge
+    while 0 <= far + step < len(segs) and segs[far + step]["phase"] == "rest":
+        far += step
+    return min(edge, far), max(edge, far)
+
+
+def _owned(seg: dict[str, Any], step: dict[str, Any] | None) -> bool:
+    """A rest-like record that the cycler logged under the step's own programme line."""
+
+    return step is not None and step["step_index"] is not None and seg["step_index"] == step["step_index"]
+
+
+def gitt_points(
+    signal: dict[str, Any], soc: np.ndarray, group: list[dict[str, Any]], config: AnalysisConfig
+) -> list[dict[str, Any]]:
+    """One open-circuit point per rest of a titration: the rest before step 1 (``after_step`` 0), then the
+    rest after each step.
+
+    The voltage is the last sample of the rest, the steady-state voltage of Weppner and Huggins (1977); PyProBE's
+    ``pulsing.get_ocv_curve`` and cellpy's GITT example take the same sample. A zero-current record that the
+    cycler logs under a step's own programme line belongs to that step, not to the rest. Charge counts from the
+    start of step 1, so a point exists without a state-of-charge basis. The voltage slope over the end of the
+    rest says whether it had settled; it is not given when the samples in the end window span less than half
+    of it (a rest logged every 10 min)."""
+
+    segs, t, v, q = signal["segments"], signal["t"], signal["v"], signal["q_signed"]
+    window = config.policy("relaxation_end_window_s")
+    min_samples = int(config.policy("relaxation_end_window_min_samples"))
+    q0 = q[group[0]["start"] - 1]
+    points = []
+    for n in range(len(group) + 1):
+        previous, following = (group[n - 1] if n else None), (group[n] if n < len(group) else None)
+        first, last = previous["rest_after"] if previous else following["rest_before"]
+        while first <= last and _owned(segs[first], previous):
+            first += 1
+        while last >= first and _owned(segs[last], following):
+            last -= 1
+        if first > last:
+            continue
+        a, b = segs[first]["start"], segs[last]["end"]
+        keep = np.isfinite(t[a:b]) & np.isfinite(v[a:b])
+        tt, vv = t[a:b][keep], v[a:b][keep]
+        if not tt.size:
+            continue
+        drift, _, span = _end_drift(tt, vv, window_s=window, min_samples=min_samples)
+        points.append(
+            {
+                "after_step": n,
+                "time_s": float(tt[-1]),
+                "charge_ah": abs(float(q[b - 1] - q0)),
+                "soc": float(soc[b - 1]) if np.isfinite(soc[b - 1]) else None,
+                "voltage_v": float(vv[-1]),
+                "rest_s": sum(seg["duration_s"] for seg in segs[first : last + 1]),
+                "end_drift_v_per_h": drift if span >= 0.5 * window else None,
+            }
+        )
+    return points
+
+
 def find_low_rate_runs(
     runs: list[dict[str, Any]],
     reference_capacity_ah: float | None,
@@ -600,68 +683,65 @@ def find_low_rate_runs(
 
 
 def _rest_end_voltage(signal: dict[str, Any], seg: dict[str, Any]) -> float | None:
+    """The last finite voltage sample of a rest (see ``gitt_points``)."""
+
     v = signal["v"][seg["start"] : seg["end"]]
     v = v[np.isfinite(v)]
-    if v.size < 3:
-        return None
-    tail = max(3, int(0.05 * v.size))
-    return float(np.median(v[-tail:]))
+    return float(v[-1]) if v.size >= 3 else None
+
+
+def _branch_curve(curves: dict[str, tuple[np.ndarray, np.ndarray]]) -> dict[str, Any]:
+    """Charge and discharge branches on one state-of-charge grid: their mean where both exist, else the
+    one branch, named. Branches are never interleaved point by point."""
+
+    grid = np.linspace(0.02, 0.98, 49)
+    values = {}
+    for name, (s, v) in curves.items():
+        order = np.argsort(s)
+        values[name] = np.interp(grid, s[order], v[order], left=np.nan, right=np.nan)
+    if len(values) == 2:
+        merged = np.nanmean(np.vstack(list(values.values())), axis=0)
+        branch = "mean of the charge and the discharge curve"
+    else:
+        name, merged = next(iter(values.items()))
+        branch = f"{name} curve only (charge and discharge not averaged)"
+    points = [{"soc": float(s), "voltage_v": float(v)} for s, v in zip(grid, merged) if np.isfinite(v)]
+    return {"kind": "curve", "branch": branch, "points": points}
 
 
 def ocv_sources(
     signal: dict[str, Any],
     soc: np.ndarray,
     pulse_blocks: list[list[dict[str, Any]]],
-    gitt_groups: list[list[dict[str, Any]]],
+    gitt_tables: list[tuple[str, list[dict[str, Any]]]],
     low_rate_runs: list[dict[str, Any]],
     config: AnalysisConfig,
 ) -> dict[str, dict[str, Any]]:
-    """Each open-circuit-voltage source the file holds, as its own table (never merged)."""
+    """Each open-circuit-voltage source the file holds, as its own table (never merged).
+    ``gitt_tables`` holds each titration's direction and its ``gitt_points``."""
 
     segs = signal["segments"]
     sources: dict[str, dict[str, Any]] = {}
-    # GITT: the voltage at the end of the rest after each titration step.
-    points = []
-    for group in gitt_groups:
-        for step in group:
-            rest = segs[step["segment"] + 1]
-            v = _rest_end_voltage(signal, rest)
-            s = soc[step["end"] - 1] if np.isfinite(soc[step["end"] - 1]) else None
-            if v is not None and s is not None:
-                points.append({"soc": float(s), "voltage_v": v, "rest_s": rest["duration_s"]})
-    if points:
-        sources["gitt"] = {"kind": "points", "points": sorted(points, key=lambda p: p["soc"])}
-    # Low rate: charge and discharge curves, averaged on a SOC grid when both exist.
+    # GITT and low rate: the first run of each direction is a branch; both branches are averaged.
     curves: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for direction, points in gitt_tables:
+        known = [p for p in points if p["soc"] is not None]
+        if len(known) >= 3:
+            soc_v = np.array([(p["soc"], p["voltage_v"]) for p in known])
+            curves.setdefault(direction, (soc_v[:, 0], soc_v[:, 1]))
+    if curves:
+        sources["gitt"] = _branch_curve(curves)
+    curves = {}
     for run in low_rate_runs:
         s = soc[run["start"] : run["end"]]
         v = signal["v"][run["start"] : run["end"]]
         keep = np.isfinite(s) & np.isfinite(v)
-        if keep.sum() < 20:
-            continue
-        s, v = s[keep], v[keep]
-        order = np.argsort(s)
-        curves.setdefault(run["phase"], (s[order], v[order]))
+        if keep.sum() >= 20:
+            curves.setdefault(run["phase"], (s[keep], v[keep]))
     if curves:
-        grid = np.linspace(0.02, 0.98, 49)
-        branch_values = {
-            name: np.interp(grid, s, v, left=np.nan, right=np.nan) for name, (s, v) in curves.items()
-        }
-        if len(branch_values) == 2:
-            merged = np.nanmean(np.vstack(list(branch_values.values())), axis=0)
-            branch = "mean of the charge and the discharge curve"
-        else:
-            name, merged = next(iter(branch_values.items()))
-            branch = f"{name} curve only (polarisation not cancelled)"
         sources["low_rate"] = {
-            "kind": "curve",
-            "branch": branch,
+            **_branch_curve(curves),
             "c_rates": [float(r["c_rate"]) for r in low_rate_runs],
-            "points": [
-                {"soc": float(s), "voltage_v": float(v)}
-                for s, v in zip(grid, merged)
-                if np.isfinite(v)
-            ],
         }
     # Pulse tests: the rest voltage before the pulses that follow the longest rests of each block.
     points = []

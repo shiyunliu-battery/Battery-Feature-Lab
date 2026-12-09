@@ -226,6 +226,7 @@ response.directional_energy_summary
 response.capacity_aligned_profile
 operation.pulse_block
 operation.gitt
+response.gitt_ocv
 operation.low_rate_run
 operation.soc_basis
 response.ocv_source

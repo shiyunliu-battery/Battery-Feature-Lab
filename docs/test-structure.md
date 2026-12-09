@@ -27,8 +27,20 @@ GITT (`operation.gitt`) is a run of at least 5 regular steps of equal duration t
 least 3 samples, move 0.5–25 % of the capacity, and are each followed by a rest at least half as long. GITT candidates are evaluated first. Where the
 step also fits the pulse charge fraction, the rest must be at least twice as long and the current at most 1C. The steps follow each other: no charge or discharge of more than a few samples lies between two of them.
 Steps of the same size that are separated by charging or discharging (a pulse repeated in every cycle, or the
-one-sample step a cycler logs when a discharge reaches its cutoff) are not a titration. A low-rate run
+one-sample step a cycler logs when a discharge reaches its cutoff) are not a titration. A rest that the cycler
+splits into several programme steps (repeated until the voltage settles) is one rest. A low-rate run
 (`operation.low_rate_run`) holds at least 80 % of the capacity at C/10 or less.
+
+Each titration has its own table (`response.gitt_ocv`): one row for the rest before step 1 (`after_step` 0) and one
+for the rest after each step, with the last voltage sample of the rest, the charge moved since step 1 began, the
+state of charge where the file has a basis, the rest duration and the voltage slope over the last
+`relaxation_end_window_s` of the rest (not given when the samples there span less than half the window). The last
+sample is the steady-state voltage of Weppner and Huggins (1977); PyProBE (`pulsing.get_ocv_curve`) and cellpy
+(`examples/05_GITT.ipynb`) take the same sample, and on the DLR BAK CG50 anode titration it reproduces the
+authors' published OCV table at 119 of 120 points (the other differs by one voltage step, 0.19 mV). A
+zero-current record that the cycler logs under a step's own programme line belongs to the step, not the rest.
+Charge and discharge titrations are never mixed. No diffusion coefficient is given: it needs electrode geometry
+that the time series does not hold.
 
 ## State of charge
 
@@ -40,7 +52,7 @@ Between anchors the state of charge follows the cumulative charge. Capacities ar
 separately: where a cell is fully charged, partly used and fully charged again, only the charge from the empty cell
 to the first full charge measures the capacity, and the use in between is counted with the measured capacity until the
 next anchor resets the state. The reference capacity is the median measured discharge capacity (else charge, else the
-nominal capacity, else the largest run).
+nominal capacity, else the largest swing of the net charge in the file, which a titration alone also sets).
 
 The current of the last sample of a charge or discharge run is held for the usual sample interval of that run, not
 across the gap to the next sample. Rests are often logged more slowly than steps (60 s against 10 s), and holding a 1.5 A
@@ -57,9 +69,9 @@ discharge capacity.
 
 ## Open-circuit voltage
 
-Sources are kept apart: `gitt` (the rest voltages after each step), `low_rate` (the mean of the charge and discharge
-branches where both exist) and `pulse_rest` (the rests before the pulses). The first present of that order is used
-for the slope and the fits; `--ocv-source` overrides it. Each is a `response.ocv_source` record.
+Sources are kept apart: `gitt` and `low_rate` (each the mean of its charge and discharge branches where both
+exist, else the one branch; the first titration or run of each direction is its branch) and `pulse_rest` (the
+last sample of the rests before the pulses). The first present of that order is used for the slope and the fits; `--ocv-source` overrides it. Each is a `response.ocv_source` record.
 
 ## Equivalent circuit parameters
 
