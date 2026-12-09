@@ -8,12 +8,14 @@ Two methods, in this order:
 1. ``relaxation_closed_form`` (the default fit; needs neither PyBOP nor a random start). For a single
    pulse after a rest, interpolate voltage and current at 0.1 s. Record this finite-time DC resistance
    independently. Subtract the identified RC contribution at 0.1 s to estimate the model's effective
-   series resistance R0. Each branch is fitted to the relaxation,
+   series resistance R0. Where no samples bracket 0.1 s, R0 is anchored instead at the first settled
+   sample on the current plateau, whose time after the step began is recorded (``r0_anchor_s``); the
+   0.1 s DC resistance then stays unavailable. Each branch is fitted to the relaxation,
    ``v(s) = v_inf + sum_k b_k exp(-s / tau_k)`` with
    ``b_k = I R_k (1 - exp(-T / tau_k))`` for a pulse of duration ``T`` and current ``I``, by variable
    projection (the linear terms solved exactly on a grid of time constants, then refined).
 2. ``pybop_thevenin`` (the alternative). Only when the primary fit cannot be applied (a pulse chain,
-   no valid 0.1 s checkpoint, or inadequate relaxation samples) or the first-order solution fails, the unit is
+   no R0 anchor, or inadequate relaxation samples) or the first-order solution fails, the unit is
    simulated from a relaxed state with a Thevenin model (``pybamm.equivalent_circuit.Thevenin``) and
    fitted to the measured voltage with several starts. ``AnalysisConfig.ecm_fit`` can also ask for one
    method only (``closed_form``, ``pybop``). A result that the closed form judges unsupported is not
@@ -29,7 +31,7 @@ Policy (all in ``DEFAULT_ANALYSIS_POLICY``, all awaiting domain review):
   before the unit is at least three time constants, the branch voltage is at least three times the
   residual, and, for the closed form, the relative standard errors of the branch parameters are
   below a set fraction (for PyBOP, the starts that fit equally well agree within a factor);
-* the 0.1 s checkpoint and the sample interval must be short relative to the fastest resolved time
+* the R0 anchor (0.1 s or the first settled sample) and the sample interval must be short relative to the fastest resolved time
   constant before the effective R0 is provided;
 * for the closed form, the circuit must also reproduce the pulse it was read from: the voltage at the end
   of the pulse, within a set fraction of its overpotential. This checks consistency at that point;
@@ -46,7 +48,12 @@ from typing import Any
 import numpy as np
 
 from battery_feature_lab._version import __version__
-from battery_feature_lab.analysis.pulse_dcir import HPPC_REFERENCE, pulse_checkpoint, step_clock
+from battery_feature_lab.analysis.pulse_dcir import (
+    HPPC_REFERENCE,
+    first_valid_anchor,
+    pulse_checkpoint,
+    step_clock,
+)
 from battery_feature_lab.analysis.schema import AnalysisConfig, make_record, metric
 
 R_RANGE = (0.01, 3.0)  # bounds of each resistance, as multiples of the total resistance of the unit
@@ -181,7 +188,10 @@ def _nearest_level(value: float, unit: dict[str, Any]) -> float:
 
 
 # ---------------------------------------------------------------------------------------------------
-# Relaxation fit anchored by the fixed 0.1 s DC resistance
+# Relaxation fit anchored by the fixed 0.1 s DC resistance, or by the first settled sample where no samples bracket 0.1 s
+
+# The checkpoint reasons that only say the samples miss 0.1 s; the first settled sample can anchor R0 then.
+NOT_BRACKETED = ("dcir_time_not_bracketed", "dcir_bracket_wider_than_0_2_s")
 
 CLOSED_FORM = "relaxation_closed_form"
 PYBOP = "pybop_thevenin"
@@ -193,15 +203,15 @@ def closed_form_inputs(
     unit: dict[str, Any],
     post_cap_s: float,
     plateau_tolerance: float,
-    dcir: tuple[dict[str, Any] | None, str | None],
+    anchor: tuple[dict[str, Any] | None, str | None],
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """The fixed-time checkpoint and relaxation, or why the default fit cannot run."""
+    """The R0 anchor and relaxation, or why the default fit cannot run."""
 
     if len(unit["pulses"]) != 1:
         return None, "multi_pulse_unit"
-    checkpoint, dcir_reason = dcir
+    checkpoint, anchor_reason = anchor
     if checkpoint is None:
-        return None, dcir_reason
+        return None, anchor_reason
     pulse = unit["pulses"][0]
     t, i, v = signal["t"], signal["i"], signal["v"]
     segs = signal["segments"]
@@ -411,9 +421,13 @@ def fit_closed_form(
         status["R0"] = "not_determined"
         reasons["R0"].append("non_physical_value")
     fastest = min(tau for _, tau in parameters)
+    kind = checkpoint.get("anchor", "dc_resistance_0_1s")
     if latency + data["dt_pulse_s"] > config.policy("ecm_r0_latency_to_tau_max") * fastest:
         status["R0"] = "not_determined"
-        reasons["R0"].append("dcir_anchor_not_early_against_resolved_tau")
+        reasons["R0"].append(
+            "first_valid_sample_not_early_against_resolved_tau" if kind == "first_valid_sample"
+            else "dcir_anchor_not_early_against_resolved_tau"
+        )
     # Does the circuit reproduce the pulse it was read from? At the last sample on the plateau the
     # measured voltage is the relaxed voltage plus the overpotential of the ohmic step and the branches.
     # This residual checks the pulse prediction but cannot detect every unresolved process.
@@ -437,6 +451,7 @@ def fit_closed_form(
         "pulse_end_error_v": end_error,
         "pulse_end_error_fraction": end_fraction,
         "r0": r0,
+        "r0_anchor": kind,
         "r0_anchor_s": latency,
         "pulse_sample_interval_s": data["dt_pulse_s"],
         "branches": parameters,
@@ -753,6 +768,16 @@ def analyze_ecm(
                 plateau_tolerance=config.policy("ecm_plateau_tolerance"),
             ),
         }
+        anchor = common["dcir"]
+        if anchor[0] is None and anchor[1] in NOT_BRACKETED:
+            found, why = first_valid_anchor(
+                signal,
+                first,
+                rest_current_threshold_a=config.rest_current_threshold_a,
+                plateau_tolerance=config.policy("ecm_plateau_tolerance"),
+                settle_fraction=config.policy("ecm_first_sample_settle_fraction"),
+            )
+            anchor = (found, None) if found is not None else (None, f"{anchor[1]}; {why}")
         notes: list[str] = []
         usable_slope = slope is not None and capacity is not None and capacity_measured
         if slope is None:
@@ -769,7 +794,7 @@ def analyze_ecm(
         if mode in ("auto", "closed_form"):
             data, why = closed_form_inputs(
                 signal, unit, 600.0, config.policy("ecm_plateau_tolerance"),
-                common["dcir"],
+                anchor,
             )
             if data is None:
                 if mode == "closed_form":
@@ -904,8 +929,9 @@ _CLOSED_FORM_LIMITS = [
         "the relaxation window, is not provided."
     ),
     (
-        "The effective series resistance R0 is the 0.1 s DC resistance less the modeled RC "
-        "contribution at that time. It can include unresolved faster polarization."
+        "The effective series resistance R0 is the DC resistance at its anchor (0.1 s, or the first settled "
+        "sample where no samples bracket 0.1 s; r0_anchor_s) less the modeled RC contribution at that time. "
+        "It can include unresolved faster polarization."
     ),
     "Resistances and capacitances describe the pulse as measured; they are not physical electrode parameters.",
 ]
@@ -920,7 +946,7 @@ _PYBOP_LIMITS = [
     ),
 ]
 _CLOSED_FORM_POLICY = (
-    "ecm_max_fits", "ecm_plateau_tolerance",
+    "ecm_max_fits", "ecm_plateau_tolerance", "ecm_first_sample_settle_fraction",
     "ecm_pulse_end_error_max", "ecm_bound_margin_fraction",
     "ecm_min_rest_to_tau_ratio", "ecm_min_window_to_tau_ratio", "ecm_min_branch_to_noise_ratio",
     "ecm_closed_form_max_relative_se", "ecm_r0_latency_to_tau_max",
@@ -967,6 +993,12 @@ def _record(
         attributes["dc_resistance_checkpoint"] = {
             key: value for key, value in checkpoint.items() if key != "value_ohm"
         }
+    if data is not None and data["checkpoint"].get("anchor") == "first_valid_sample":
+        # The step at the first settled sample, before the branches' share by then is subtracted.
+        attributes["r0_anchor_sample"] = {
+            ("uncorrected_ohm" if key == "value_ohm" else key): value
+            for key, value in data["checkpoint"].items() if key != "anchor"
+        }
     names = ["r0"] + [f"{p}{k}" for k in range(1, order + 1) for p in ("r", "tau", "c")]
     units_of = {"r": "Ohm", "tau": "s", "c": "F"}
     provided = False
@@ -989,6 +1021,7 @@ def _record(
                 attributes.update(
                     {
                         "relaxation_window_s": fit["window_s"],
+                        "r0_anchor": fit["r0_anchor"],
                         "r0_anchor_s": fit["r0_anchor_s"],
                         "pulse_sample_interval_s": fit["pulse_sample_interval_s"],
                         "turnoff_clock": data["turnoff_clock"],

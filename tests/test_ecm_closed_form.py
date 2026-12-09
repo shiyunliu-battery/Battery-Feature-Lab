@@ -324,22 +324,26 @@ def test_a_numerical_failure_in_closed_form_mode_is_reported_not_hidden(monkeypa
         assert record["metrics"]["r0"]["value"] is None
 
 
-def test_samples_starting_after_0_1_s_do_not_backfill_the_checkpoint(monkeypatch):
+def test_samples_starting_after_0_1_s_anchor_r0_at_the_first_settled_sample(monkeypatch):
+    """No sample brackets 0.1 s: the 0.1 s DC resistance stays unavailable, and R0 is anchored at 0.15 s."""
+
     frame = syn.pulse_file([10.0] * 3, rest_s=1500.0, dt=0.05).filter(
         (pl.col("current_a") >= -3.0) | (pl.col("step_time_s") > 0.1)
     )
     monkeypatch.setattr(ecm_fit, "pybop_available", lambda: (False, "PyBOP not installed"))
-    for mode, expected_method in (("closed_form", ecm_fit.CLOSED_FORM), ("auto", ecm_fit.PYBOP)):
+    for mode in ("closed_form", "auto"):
         found = fits(analyse(frame, mode=mode))
         assert len(found) == 6
         for record in found:
             attrs = record["attributes"]
-            assert not attrs["provided"]
-            assert attrs["method"] == expected_method
+            assert attrs["method"] == ecm_fit.CLOSED_FORM and attrs["fallback_reason"] is None
+            assert record["metrics"]["r_dc_0_1s"]["value"] is None
             assert record["metrics"]["r_dc_0_1s"]["reason"] == "dcir_time_not_bracketed"
-            assert record["metrics"]["r0"]["value"] is None
-            if mode == "auto":
-                assert attrs["fallback_reason"] == "dcir_time_not_bracketed"
+            assert attrs["r0_anchor"] == "first_valid_sample"
+            assert attrs["r0_anchor_s"] == pytest.approx(0.15)
+            assert attrs["provided"], attrs["not_provided_reasons"]
+            assert value(record, "r0") == pytest.approx(TRUTH["r0"], rel=0.02)
+            assert attrs["r0_anchor_sample"]["uncorrected_ohm"] > value(record, "r0")
 
 
 def test_scipy_nonconvergence_triggers_fallback_and_keeps_measured_dcir(monkeypatch):

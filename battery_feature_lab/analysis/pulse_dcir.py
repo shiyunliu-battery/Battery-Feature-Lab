@@ -43,20 +43,14 @@ def step_clock(
     return None
 
 
-def pulse_checkpoint(
-    signal: dict[str, Any],
-    pulse: dict[str, Any],
-    *,
-    rest_current_threshold_a: float,
-    plateau_tolerance: float,
+def _edge(
+    signal: dict[str, Any], pulse: dict[str, Any], rest_current_threshold_a: float
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Interpolate measured voltage and current at 0.1 s within a current step."""
-    start, end = pulse["start"], pulse["end"]
-    clock = step_clock(signal, start, end)
+    """The step clock of a pulse and the rest baseline before it, or why they cannot be used."""
+    start = pulse["start"]
+    clock = step_clock(signal, start, pulse["end"])
     if clock is None:
         return None, "pulse_step_clock_unverified"
-    clock_name, elapsed, onset = clock
-
     rest = signal["segments"][pulse["segment"] - 1]
     baseline_start = start - REST_BASELINE_SAMPLES
     if baseline_start < rest["start"]:
@@ -67,6 +61,50 @@ def pulse_checkpoint(
         return None, "nonfinite_dcir_baseline"
     if np.any(np.abs(current[baseline]) > rest_current_threshold_a):
         return None, "dcir_baseline_not_at_rest"
+    return {
+        "start": start, "clock": clock[0], "elapsed": clock[1], "onset_time_s": clock[2], "baseline": baseline,
+        "baseline_v": float(np.mean(voltage[baseline])), "baseline_a": float(np.mean(current[baseline])),
+    }, None
+
+
+def _anchor(signal, edge, target_s, rows, voltage_v, current_a, threshold) -> tuple[dict[str, Any] | None, str | None]:
+    """Voltage step over current step at ``target_s`` after the step began, against the rest baseline."""
+    delta_a = current_a - edge["baseline_a"]
+    if abs(delta_a) <= threshold:
+        return None, "dcir_voltage_and_current_step_invalid"
+    resistance = (voltage_v - edge["baseline_v"]) / delta_a
+    if not np.isfinite(resistance) or resistance <= 0:
+        return None, "dcir_voltage_and_current_step_invalid"
+    return {
+        "value_ohm": float(resistance),
+        "target_s": float(target_s),
+        "clock": edge["clock"],
+        "onset_time_s": edge["onset_time_s"],
+        "sample_times_s": edge["elapsed"][rows - edge["start"]].tolist(),
+        "sample_test_times_s": signal["t"][rows].tolist(),
+        "baseline_samples": REST_BASELINE_SAMPLES,
+        "baseline_test_times_s": signal["t"][edge["baseline"]][[0, -1]].tolist(),
+        "baseline_v": edge["baseline_v"],
+        "baseline_a": edge["baseline_a"],
+        "voltage_v": float(voltage_v),
+        "current_a": float(current_a),
+    }, None
+
+
+def pulse_checkpoint(
+    signal: dict[str, Any],
+    pulse: dict[str, Any],
+    *,
+    rest_current_threshold_a: float,
+    plateau_tolerance: float,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Interpolate measured voltage and current at 0.1 s within a current step."""
+    start = pulse["start"]
+    edge, why = _edge(signal, pulse, rest_current_threshold_a)
+    if edge is None:
+        return None, why
+    elapsed = edge["elapsed"]
+    current, voltage = signal["i"], signal["v"]
 
     exact = np.flatnonzero(np.abs(elapsed - DCIR_TIME_S) <= 1e-9)
     right = int(np.searchsorted(elapsed, DCIR_TIME_S))
@@ -91,29 +129,39 @@ def pulse_checkpoint(
 
     # Naylor Marlow, Chen & Wu (2024), “Degradation in parallel-connected lithium-ion
     # battery packs under thermal gradients”, Calculate_HPPC_Resistance_Corr.m.
-    baseline_v = float(np.mean(voltage[baseline]))
-    baseline_a = float(np.mean(current[baseline]))
     voltage_at_target = float(np.interp(DCIR_TIME_S, elapsed[brackets], voltage[rows]))
     current_at_target = float(np.interp(DCIR_TIME_S, elapsed[brackets], current[rows]))
-    delta_a = current_at_target - baseline_a
-    resistance = (
-        (voltage_at_target - baseline_v) / delta_a
-        if abs(delta_a) > rest_current_threshold_a
-        else None
-    )
-    if resistance is None or not np.isfinite(resistance) or resistance <= 0:
-        return None, "dcir_voltage_and_current_step_invalid"
-    return {
-        "value_ohm": resistance,
-        "target_s": DCIR_TIME_S,
-        "clock": clock_name,
-        "onset_time_s": onset,
-        "sample_times_s": elapsed[brackets].tolist(),
-        "sample_test_times_s": signal["t"][rows].tolist(),
-        "baseline_samples": REST_BASELINE_SAMPLES,
-        "baseline_test_times_s": signal["t"][baseline][[0, -1]].tolist(),
-        "baseline_v": baseline_v,
-        "baseline_a": baseline_a,
-        "voltage_v": voltage_at_target,
-        "current_a": current_at_target,
-    }, None
+    return _anchor(signal, edge, DCIR_TIME_S, rows, voltage_at_target, current_at_target, rest_current_threshold_a)
+
+
+def first_valid_anchor(
+    signal: dict[str, Any],
+    pulse: dict[str, Any],
+    *,
+    rest_current_threshold_a: float,
+    plateau_tolerance: float,
+    settle_fraction: float,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The voltage step at the first settled sample on the current plateau, for an R0 anchor where no samples
+    bracket 0.1 s. Its time after the step began is recorded as ``target_s``. The sample must be past the jump: the
+    voltage that follows it moves by at most ``settle_fraction`` of the step so far (some cyclers log the first sample
+    of a step with the new current but a voltage part-way). This is not the fixed-time 0.1 s DC resistance."""
+    start, end = pulse["start"], pulse["end"]
+    edge, why = _edge(signal, pulse, rest_current_threshold_a)
+    if edge is None:
+        return None, why
+    current, voltage = signal["i"], signal["v"]
+    plateau = pulse["current_a"]
+    for j in range(start, end - 1):
+        if not (np.isfinite(current[j]) and np.isfinite(voltage[j]) and np.isfinite(voltage[j + 1])):
+            continue
+        if abs(current[j] - plateau) > plateau_tolerance * abs(plateau) or edge["elapsed"][j - start] <= 0:
+            continue
+        step = abs(voltage[j] - edge["baseline_v"])
+        if step > 0 and abs(voltage[j + 1] - voltage[j]) <= settle_fraction * step:
+            anchor, why = _anchor(signal, edge, edge["elapsed"][j - start], np.array([j]), voltage[j], current[j],
+                                  rest_current_threshold_a)
+            if anchor is not None:
+                anchor["anchor"] = "first_valid_sample"
+            return anchor, why
+    return None, "no_settled_sample_on_the_current_plateau"
