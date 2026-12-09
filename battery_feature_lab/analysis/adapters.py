@@ -271,31 +271,46 @@ def _validate_bds_partial_handoff(frame: pl.DataFrame, payload: dict[str, Any]) 
 
 
 def _require_charge_positive_current(payload: dict[str, Any]) -> None:
+    """Accept charge-positive current only on evidence: the source's convention (BDS adapter, profile or status
+    column), or BDS's adjacent-pair voltage check agreeing with high confidence. A check that finds the voltage
+    moving against the current refuses the handoff whatever the convention says."""
+
+    metadata = payload.get("metadata", {})
+    check = metadata.get("current_sign_sanity") or {}
+    if check.get("status") == "suspicious":
+        raise ValueError(
+            "BDS current-sign-contradicted: the voltage moves against the current in "
+            f"{check.get('conflict_pairs')} of {check.get('checked_pairs')} adjacent pairs; review the source "
+            "current convention and supply a manually verified charge-positive BDF artifact."
+        )
+    if _source_sign_is_charge_positive(payload) or (check.get("status") == "ok" and check.get("confidence") == "high"):
+        return
+    raise ValueError(
+        "BDS current-sign-unverified: neither the source convention nor the voltage response establishes the "
+        "current direction; review it and supply a manually verified charge-positive BDF artifact."
+    )
+
+
+def _source_sign_is_charge_positive(payload: dict[str, Any]) -> bool:
     metadata = payload.get("metadata", {})
     sign = metadata.get("current_sign_normalization")
     if sign is not None:
-        verified = sign.get("effective_sign") == "charge-positive"
-    else:
-        # Older BDS reports record the adapter convention or the step-status transform.
-        verified = payload.get("current_sign") == "charge-positive" and (
-            metadata.get("raw_current_sign") in {"charge-positive", "discharge-positive"}
-            or (
-                any(
-                    item.get("column") == "current_a"
-                    and item.get("transform") == "current sign normalized to charge-positive"
-                    for item in payload.get("provenance", [])
-                )
-                and not any(
-                    warning.endswith("Used raw values for those rows.")
-                    for warning in payload.get("warnings", [])
-                )
+        return sign.get("effective_sign") == "charge-positive"
+    # Older BDS reports record the adapter convention or the step-status transform.
+    return payload.get("current_sign") == "charge-positive" and (
+        metadata.get("raw_current_sign") in {"charge-positive", "discharge-positive"}
+        or (
+            any(
+                item.get("column") == "current_a"
+                and item.get("transform") == "current sign normalized to charge-positive"
+                for item in payload.get("provenance", [])
+            )
+            and not any(
+                warning.endswith("Used raw values for those rows.")
+                for warning in payload.get("warnings", [])
             )
         )
-    if not verified:
-        raise ValueError(
-            "BDS current-sign-unverified: review the source current convention and supply "
-            "a manually verified charge-positive BDF artifact."
-        )
+    )
 
 
 def convert_with_bds(
@@ -315,7 +330,7 @@ def convert_with_bds(
         current_sign="charge-positive",
         repair_policy="warn",
         time_sampling_policy="warn",
-        current_sign_check="none",
+        current_sign_check="adjacent",
         target="bdf",
         write_sidecars=False,
     )
