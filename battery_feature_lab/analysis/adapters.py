@@ -170,8 +170,16 @@ def convert_with_bdf(
             "formal BDF input requires the optional dependency; install battery-feature-lab[bdf]"
         ) from exc
 
-    loaded = bdf.read(input_path, normalize=True, validate=True)
+    read_parameters = inspect.signature(bdf.read).parameters
+    preserves_unknown = "include_unknown" in read_parameters
+    loaded = bdf.read(
+        input_path,
+        normalize=True,
+        validate=True,
+        **({"include_unknown": True} if preserves_unknown else {}),
+    )
     adapter_metadata: dict[str, Any] = {}
+    metadata = None
     if isinstance(loaded, tuple) and len(loaded) == 2:
         table, metadata = loaded
         adapter_metadata["provider_api_variant"] = "tuple_dataframe_and_metadata"
@@ -186,7 +194,11 @@ def convert_with_bdf(
     if ontology_overrides:
         adapter_metadata["ontology_environment_overrides"] = ontology_overrides
 
-    validation = bdf.validate(table, report=False, raise_on_error=False)
+    # 0.2 returns Polars from read but its public validate requires pandas (or a path).
+    validation_table = (
+        table.to_pandas() if preserves_unknown and isinstance(table, pl.DataFrame) else table
+    )
+    validation = bdf.validate(validation_table, report=False, raise_on_error=False)
     if not isinstance(validation, dict) or not bool(validation.get("ok")):
         detail = validation.get("detail") if isinstance(validation, dict) else None
         raise ValueError(f"formal BDF validation failed: {detail or validation}")
@@ -202,12 +214,23 @@ def convert_with_bdf(
         save_kwargs["labels"] = "preferred"
     elif "human" in save_parameters:
         save_kwargs["human"] = True
+    if metadata is not None and "metadata" in save_parameters:
+        save_kwargs["metadata"] = metadata
     save(table, normalized_path, **save_kwargs)
 
     exported = pl.read_parquet(normalized_path)
     canonical = exported.rename(
         _bdf_renames(exported.columns, _BDF_TO_CANONICAL | _BDF_MACHINE_TO_CANONICAL)
     ).with_row_index("_source_row")
+    if "test_time_s" in canonical.columns:
+        time = canonical["test_time_s"].cast(pl.Float64)
+        reversal = time.diff().lt(0).arg_true().head(1)
+        if not reversal.is_empty():
+            index = int(reversal[0])
+            raise ValueError(
+                f"BDF handoff contains backward-test-time at rows {index}–{index + 1}: "
+                f"{time[index - 1]} s → {time[index]} s"
+            )
     serializable_validation = json.loads(
         json.dumps(validation, ensure_ascii=False, allow_nan=False)
     )
@@ -661,10 +684,7 @@ def _net_capacity(
         _, discharge_flags = reported_delta(discharge)
         if not charge_flags and not discharge_flags:
             net = charge - discharge
-            if (
-                float(np.mean(np.isfinite(net)))
-                >= reported_capacity_finite_coverage_min
-            ):
+            if float(np.mean(np.isfinite(net))) >= reported_capacity_finite_coverage_min:
                 return net, "reported_charge_minus_discharge", []
             flags.append("reported_capacity_columns_have_missing_values")
         flags.extend(charge_flags + discharge_flags)

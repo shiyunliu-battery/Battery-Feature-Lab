@@ -184,6 +184,12 @@ def test_formal_bdf_adapter_uses_provider_and_maps_label_variants(
         return fake if name == "bdf" else real_import(name)
 
     monkeypatch.setattr(adapters.importlib, "import_module", import_module)
+    real_version = adapters.importlib.metadata.version
+    monkeypatch.setattr(
+        adapters.importlib.metadata,
+        "version",
+        lambda name: "0.1.0" if name == "batterydf" else real_version(name),
+    )
     normalized = tmp_path / "normalized_data.bdf.parquet"
     report_path = tmp_path / "bdf_validation_report.json"
 
@@ -219,6 +225,53 @@ def test_formal_bdf_provider_failure_never_falls_back_to_bds(tmp_path: Path, mon
             tmp_path / "normalized_data.bdf.parquet",
             tmp_path / "bdf_validation_report.json",
         )
+
+
+@pytest.mark.parametrize("times", [[0.0, 0.0, 1.0], [0.0, 1.0, 0.83]])
+def test_formal_bdf_tuple_keeps_unknown_columns_and_metadata(
+    tmp_path: Path, monkeypatch, times
+) -> None:
+    source = tmp_path / "input.bdf.parquet"
+    table = pl.DataFrame(
+        {
+            "Test Time / s": times,
+            "Voltage / V": [3.0, 3.1, 3.2],
+            "Current / A": [1.0, 1.0, 1.0],
+            "instrument_state": ["active", None, None],
+        }
+    )
+    receipt = object()
+
+    def read(path, *, normalize, validate, include_unknown=False):
+        assert path == source and normalize and validate and include_unknown
+        return table, receipt
+
+    def validate(frame, *, report, raise_on_error):
+        import pandas as pd
+
+        assert isinstance(frame, pd.DataFrame)
+        assert frame["instrument_state"].iloc[0] == "active"
+        assert pd.isna(frame["instrument_state"].iloc[1])
+        return {"ok": True}
+
+    def save(frame, path, *, labels, metadata=None):
+        assert frame is table and metadata is receipt and labels == "preferred"
+        frame.write_parquet(path)
+
+    fake = SimpleNamespace(read=read, validate=validate, save=save)
+    original = adapters.importlib.import_module
+    monkeypatch.setattr(
+        adapters.importlib, "import_module", lambda name: fake if name == "bdf" else original(name)
+    )
+    output, report = tmp_path / "normalized.parquet", tmp_path / "report.json"
+    if times[-1] < times[-2]:
+        with pytest.raises(ValueError, match="backward-test-time at rows 2–3"):
+            convert_with_bdf(source, output, report)
+        assert not report.exists()
+    else:
+        data, _, _, _ = convert_with_bdf(source, output, report)
+        assert data["test_time_s"].to_list() == times
+        assert data["instrument_state"].to_list() == ["active", None, None]
 
 
 def test_auto_routes_explicit_and_plain_canonical_bdf(tmp_path: Path) -> None:
