@@ -16,6 +16,12 @@ _LIMITS = [
     "Thresholds are first choices awaiting domain review; every record lists the ones it used.",
     "A step is a pulse test only if equal-duration steps repeat; a single step is never accepted.",
 ]
+_GITT_LIMITS = [
+    "after_step 0 is the rest before step 1; after_step k the rest after step k.",
+    "voltage_v is the last rest sample; end drift shows a rest that had not settled.",
+    "Charge and discharge titrations are separate tables; hysteresis is not removed.",
+    "No diffusion coefficient: it needs electrode geometry the time series does not hold.",
+]
 _PARAMETER_KEYS = (
     "pulse_max_capacity_fraction", "pulse_min_samples", "pulse_min_group_size",
     "pulse_duration_relative_tolerance", "pulse_block_gap_capacity_fraction",
@@ -81,7 +87,11 @@ def analyze_test_structure(
     )
     basis["quality_flags"] = _capacity_flags(basis, config.policy("capacity_agreement_fraction"))
     low_rate = ts.find_low_rate_runs(runs, c_ref, config)
-    ocv = ts.ocv_sources(signal, basis["soc"], pulses["blocks"], gitt, low_rate, config)
+    tables = [ts.gitt_points(signal, basis["soc"], group, config) for group in gitt]
+    ocv = ts.ocv_sources(
+        signal, basis["soc"], pulses["blocks"],
+        [(group[0]["direction"], points) for group, points in zip(gitt, tables)], low_rate, config,
+    )
     choice = ts.choose_ocv(ocv, config.ocv_source)
     parameters = {k: config.policy(k) for k in _PARAMETER_KEYS}
     records: list[dict[str, Any]] = []
@@ -177,7 +187,8 @@ def analyze_test_structure(
                 **common(),
             )
         )
-    for number, group in enumerate(gitt):
+    segs = signal["segments"]
+    for number, (group, points) in enumerate(zip(gitt, tables)):
         records.append(
             make_record(
                 record_id=f"operation.gitt:{number}",
@@ -186,7 +197,7 @@ def analyze_test_structure(
                 attributes={
                     "step_count": len(group),
                     "direction": group[0]["direction"],
-                    "cycle_index_at_start": signal["segments"][group[0]["segment"]]["cycle_start"],
+                    "cycle_index_at_start": segs[group[0]["segment"]]["cycle_start"],
                 },
                 metrics={
                     **_summary("step_duration", [g["duration_s"] for g in group], "s"),
@@ -195,6 +206,25 @@ def analyze_test_structure(
                 },
                 method_name="regular_steps_with_long_rests",
                 **common(),
+            )
+        )
+        first, last = segs[group[0]["rest_before"][0]], segs[group[-1]["rest_after"][1]]
+        records.append(
+            make_record(
+                record_id=f"response.gitt_ocv:{number}",
+                record_type="response.gitt_ocv",
+                source_intervals=[_interval(signal, first["start"], last["end"], "gitt_with_rests")],
+                attributes={
+                    "gitt_record_id": f"operation.gitt:{number}",
+                    "direction": group[0]["direction"],
+                    "point_count": len(points),
+                    "soc_scale": basis["scale"],
+                    "soc_basis_status": basis["status"],
+                },
+                series={key: [p[key] for p in points] for key in points[0]},
+                method_name="last_rest_sample_before_and_after_each_titration_step",
+                references=[ts.WEPPNER_HUGGINS, ts.PYPROBE, ts.CELLPY_GITT],
+                **{**common(), "interpretation_limits": [_LIMITS[0], *_GITT_LIMITS]},
             )
         )
     for number, run in enumerate(low_rate):

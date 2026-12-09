@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- GITT (`docs/test-structure.md`): each titration is its own `response.gitt_ocv` table, from the rest before
+  step 1 to the rest after the last step, with charge since step 1, SOC where the file has a basis, rest duration
+  and end-of-rest drift; charge and discharge titrations are no longer interleaved in `response.ocv_source:gitt`,
+  which, like `low_rate`, averages the two branches. A rest split into several programme steps is one rest.
+  The rest voltage is the last sample (was the median of the last 5 %), as in PyProBE, cellpy and the DLR authors'
+  published table. Without anchors or a nominal capacity the reference capacity is the largest swing of the net
+  charge (was the largest single run, one titration step in a titration-only file).
 - Test structure without a declared protocol (`docs/test-structure.md`): `operation.pulse_block` (repeated
   equal-duration steps from rest, of any length; a single step is not a pulse test), `operation.gitt`,
   `operation.low_rate_run`, and `operation.rejected_steps` with the reason each candidate failed.
