@@ -224,7 +224,7 @@ def analyze_test_structure(
                 series={key: [p[key] for p in points] for key in points[0]},
                 method_name="last_rest_sample_before_and_after_each_titration_step",
                 references=[ts.WEPPNER_HUGGINS, ts.PYPROBE, ts.CELLPY_GITT],
-                **{**common(), "interpretation_limits": [*_LIMITS, *_GITT_LIMITS]},
+                **{**common(), "interpretation_limits": [_LIMITS[0], *_GITT_LIMITS]},
             )
         )
     for number, run in enumerate(low_rate):
