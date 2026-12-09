@@ -1,6 +1,6 @@
 # Battery Feature Lab
 
-[![Version](https://img.shields.io/badge/version-0.11.1-2563eb)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.11.2-2563eb)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-3776ab?logo=python&logoColor=white)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MPL--2.0-16a34a)](LICENSE)
 
@@ -62,16 +62,16 @@ See [migration validation](docs/bds-migration.md) for the compatibility evidence
 
 ## Quick start
 
-Battery Feature Lab 0.11.1 supports Python 3.11 and 3.12.
+Battery Feature Lab 0.11.2 supports Python 3.11 and 3.12.
 
 ```console
-python -m pip install "battery-feature-lab==0.11.1"
+python -m pip install "battery-feature-lab==0.11.2"
 ```
 
 For EIS analysis, install the optional providers:
 
 ```console
-python -m pip install "battery-feature-lab[eis]==0.11.1"
+python -m pip install "battery-feature-lab[eis]==0.11.2"
 ```
 
 Analyze a raw cycler export:
@@ -97,9 +97,9 @@ Equivalent CLI:
 bfl analyze cell.xlsx --output-dir bfl_outputs/cell --input-adapter bds
 ```
 
-For native formal-BDF input, install `"battery-feature-lab[bdf]==0.11.1"` and use
+For native formal-BDF input, install `"battery-feature-lab[bdf]==0.11.2"` and use
 `input_adapter="bdf"`. The optional OpenAI notebook client is available through
-`"battery-feature-lab[ai]==0.11.1"`.
+`"battery-feature-lab[ai]==0.11.2"`.
 
 ## Output contract
 
@@ -156,9 +156,13 @@ metadata.
 
 ## Scientific boundaries
 
-- Operation labels are limited to `constant_current_like`, `constant_voltage_like`, `pulse_like`,
-  `dynamic_current`, and `unmatched`. BFL does not infer a named protocol.
-- Current-step `delta-V/delta-I` is an apparent terminal response, not intrinsic resistance or SOH.
+- Operation labels are limited to `constant_current_like`, `constant_voltage_like`, `dynamic_current`, and
+  `unmatched`. BFL does not infer a named protocol. Pulse and GITT tests are found from the data in
+  `operation.pulse_block` and `operation.gitt` (no fixed pulse duration), not from a segment label.
+- Pulse analysis records the fixed 0.1 s DC resistance separately from the equivalent-circuit parameters
+  (`response.ecm_fit`). The default fit estimates the effective series resistance `R0` from that checkpoint and
+  the branches from the post-pulse relaxation. PyBOP is the alternative when the default fit cannot run or
+  converge. The circuit parameters apply to the sampled time range and test conditions.
 - Relaxation checkpoints are terminal-voltage recovery, not equilibrium OCV.
 - A capacity-aligned coordinate is not SOC unless an explicit reference establishes it.
 - Capacity evolution requires source or joined cycle identity, structural completeness, and a
@@ -170,7 +174,7 @@ metadata.
 
 ### EIS
 
-Install `battery-feature-lab[eis]==0.11.1` and use
+Install `battery-feature-lab[eis]==0.11.2` and use
 `bfl.analyze_eis()` or
 `bfl analyze-eis`. The independent EIS path combines BDS-backed intake,
 explicit spectrum grouping, measurement conditions, Lin-KK consistency checks,
@@ -229,7 +233,7 @@ If Battery Feature Lab supports your work, please cite the software:
   author  = {Liu, Shiyun},
   title   = {Battery Feature Lab},
   year    = {2026},
-  version = {0.11.1},
+  version = {0.11.2},
   url     = {https://github.com/shiyunliu-battery/Battery-Feature-Lab},
   license = {MPL-2.0}
 }

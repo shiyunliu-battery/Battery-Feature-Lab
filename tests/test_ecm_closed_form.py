@@ -1,0 +1,396 @@
+"""Closed-form equivalent-circuit parameters: recovery, honest refusal, method and fallback records.
+
+The main method needs neither PyBOP nor a random start, so none of these tests needs the ecm extra
+except the two that check the fallback to PyBOP itself.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import synthetic_pulses as syn
+
+from battery_feature_lab.analysis import ecm_fit
+from battery_feature_lab.analysis.pulse_dcir import pulse_checkpoint
+from battery_feature_lab.analysis.schema import (
+    RESULTS_SCHEMA,
+    SCHEMA_VERSION,
+    SUMMARY_SCHEMA,
+    AnalysisConfig,
+)
+from battery_feature_lab.analysis.summary import compile_summary
+from battery_feature_lab.analysis.test_records import analyze_test_structure
+from battery_feature_lab.analysis.writer import validate_payload
+
+TRUTH = syn.TRUTH
+PARAMETERS = {1: ("r0", "r1", "tau1"), 2: ("r0", "r1", "tau1", "r2", "tau2")}
+
+
+def config(mode="auto"):
+    return AnalysisConfig(rest_current_threshold_a=1e-3, voltage_limits_v=(3.0, 4.2), ecm_fit=mode)
+
+
+def analyse(frame, mode="auto"):
+    return analyze_test_structure(frame, config(mode), cell_id="synthetic")
+
+
+def fits(records, order=None):
+    found = [r for r in records if r["record_type"] == "response.ecm_fit" and "order" in r["attributes"]]
+    return [r for r in found if order is None or r["attributes"]["order"] == order]
+
+
+def value(record, name):
+    return record["metrics"][name]["value"]
+
+
+@pytest.fixture(scope="module")
+def long_rest_records():
+    """Three 10 s discharge pulses, each after a rest of 25 minutes (ten times the slow time constant)."""
+
+    return analyse(syn.pulse_file([10.0, 10.0, 10.0], rest_s=1500.0), mode="closed_form")
+
+
+def test_second_order_recovers_all_five_parameters_without_pybop(long_rest_records):
+    second = fits(long_rest_records, 2)
+    assert len(second) == 3
+    for record in second:
+        assert record["attributes"]["provided"], record["attributes"]["not_provided_reasons"]
+        assert value(record, "r0") == pytest.approx(TRUTH["r0"], rel=0.01)
+        assert value(record, "r1") == pytest.approx(TRUTH["r"][0], rel=0.02)
+        assert value(record, "tau1") == pytest.approx(TRUTH["tau"][0], rel=0.02)
+        assert value(record, "r2") == pytest.approx(TRUTH["r"][1], rel=0.02)
+        assert value(record, "tau2") == pytest.approx(TRUTH["tau"][1], rel=0.02)
+        assert value(record, "c1") == pytest.approx(TRUTH["tau"][0] / TRUTH["r"][0], rel=0.03)
+
+
+def test_first_order_is_an_effective_branch_with_the_same_ohmic_resistance(long_rest_records):
+    first = fits(long_rest_records, 1)
+    assert first
+    for record in first:
+        assert record["attributes"]["provided"], record["attributes"]["not_provided_reasons"]
+        assert value(record, "r0") == pytest.approx(TRUTH["r0"], rel=0.02)
+        # One branch absorbs two: its time constant lies between theirs and its resistance is larger
+        # than the fast one's, so it is not mistaken for either.
+        assert TRUTH["tau"][0] < value(record, "tau1") < TRUTH["tau"][1]
+
+
+def test_the_method_is_recorded_and_the_fallback_is_empty(long_rest_records):
+    for record in fits(long_rest_records):
+        assert record["attributes"]["method"] == "relaxation_closed_form"
+        assert record["attributes"]["fallback_reason"] is None
+        assert record["method"]["provider"] == "BFL"
+        assert record["method"]["name"] == f"relaxation_closed_form_{record['attributes']['order']}rc"
+        assert "pybop" not in record["method"]["provider_version"].lower()
+        assert record["attributes"]["r0_anchor_s"] == pytest.approx(0.1)
+        checkpoint = record["attributes"]["dc_resistance_checkpoint"]
+        assert checkpoint["sample_times_s"] == pytest.approx([0.1])
+        assert checkpoint["baseline_samples"] == 11
+        assert value(record, "r_dc_0_1s") > value(record, "r0")
+    summary = next(r for r in long_rest_records if r["record_type"] == "response.ecm_summary")
+    assert summary["attributes"]["units_by_method"] == {"relaxation_closed_form": 3, "pybop_thevenin": 0}
+    assert summary["attributes"]["fallback_reasons"] == {}
+
+
+@pytest.mark.parametrize("pulse_s", [2.0, 5.0, 20.0, 45.0])
+def test_pulses_of_any_length_give_the_ohmic_resistance(pulse_s):
+    """The duration is not fixed anywhere: a repeated pulse of any length is a pulse test."""
+
+    records = analyse(syn.pulse_file([pulse_s] * 3, rest_s=1500.0), mode="closed_form")
+    first = fits(records, 1)
+    assert len(first) == 3
+    for record in first:
+        assert value(record, "r0") == pytest.approx(TRUTH["r0"], rel=0.02), record["attributes"]["pulses"]
+        assert record["attributes"]["pulses"][0]["duration_s"] == pytest.approx(pulse_s, rel=0.05)
+
+
+def test_fixed_time_resistance_uses_both_interpolations_and_the_rest_mean():
+    elapsed = np.array([0.07, 0.13, 0.2])
+    signal = {
+        "t": np.r_[np.arange(11), 10 + elapsed],
+        "i": np.r_[np.linspace(0.0, 0.0008, 11), [-4.9, -5.1, -5.0]],
+        "v": np.r_[np.linspace(3.8, 3.81, 11), [3.6, 3.5, 3.49]],
+        "step_clocks": {"step_time_s": np.r_[np.arange(11), elapsed]},
+        "segments": [{"start": 0}],
+    }
+    pulse = {"start": 11, "end": 14, "segment": 1, "current_a": -5.0}
+    measured, reason = pulse_checkpoint(
+        signal, pulse, rest_current_threshold_a=0.001, plateau_tolerance=0.05
+    )
+    assert reason is None
+    assert measured["sample_times_s"] == pytest.approx([0.07, 0.13])
+    assert measured["onset_time_s"] == pytest.approx(10.0)
+    assert measured["value_ohm"] == pytest.approx((3.55 - 3.805) / (-5.0 - 0.0004))
+
+    signal["i"][11] = -2.0
+    measured, reason = pulse_checkpoint(
+        signal, pulse, rest_current_threshold_a=0.001, plateau_tolerance=0.05
+    )
+    assert measured is None
+    assert reason == "dcir_bracket_not_on_current_plateau"
+
+
+def test_noisy_data_give_honest_uncertainties():
+    """With 0.2 mV of noise, whatever is provided lies within a few reported standard errors of the truth."""
+
+    frame = syn.pulse_file([20.0, 20.0, 20.0], rest_s=1500.0)
+    noisy = frame.with_columns(
+        voltage_v=frame["voltage_v"] + np.random.default_rng(3).standard_normal(frame.height) * 2e-4
+    )
+    records = analyse(noisy, mode="closed_form")
+    provided = [r for r in fits(records) if r["attributes"]["provided"]]
+    assert provided, [(r["record_id"], r["attributes"]["not_provided_reasons"]) for r in fits(records)]
+    for record in provided:
+        assert value(record, "r0") == pytest.approx(TRUTH["r0"], rel=0.05)
+        se = record["attributes"]["relative_standard_error"]
+        if record["attributes"]["order"] == 2:
+            for name, truth in (("r1", TRUTH["r"][0]), ("tau1", TRUTH["tau"][0]), ("r2", TRUTH["r"][1]), ("tau2", TRUTH["tau"][1])):
+                assert abs(value(record, name) - truth) <= 4.0 * se[name] * value(record, name), (record["record_id"], name)
+
+
+def _edit_pulses(frame, edit):
+    """Copy of ``frame`` with ``edit(voltage, start, end)`` applied to every discharge pulse (rows [start, end))."""
+
+    voltage = frame["voltage_v"].to_numpy().copy()
+    current = frame["current_a"].to_numpy()
+    active = (current < -1e-3).astype(int)
+    starts = np.flatnonzero(np.diff(active, prepend=0) == 1)
+    ends = np.flatnonzero(np.diff(active, append=0) == -1) + 1
+    # The long discharge to empty in the preparation is not a pulse: keep only short runs.
+    for start, end in zip(starts, ends):
+        if end - start < 200:
+            edit(voltage, start, end)
+    return frame.with_columns(pl.Series("voltage_v", voltage))
+
+
+def test_a_part_way_voltage_at_the_edge_does_not_replace_the_fixed_checkpoint():
+    """The Neware-style first sample is at 0 s, while the fixed checkpoint is at 0.1 s."""
+
+    frame = syn.pulse_file([10.0] * 3, rest_s=1500.0)
+
+    def part_way(voltage, start, end):
+        voltage[start] = voltage[start - 1] + 0.4 * (voltage[start + 1] - voltage[start - 1])
+
+    records = analyse(_edit_pulses(frame, part_way), mode="closed_form")
+    second = fits(records, 2)
+    assert len(second) == 3
+    for record in second:
+        assert record["attributes"]["r0_anchor_s"] == pytest.approx(0.1)
+        assert record["attributes"]["provided"], record["attributes"]["not_provided_reasons"]
+        assert value(record, "r0") == pytest.approx(TRUTH["r0"], rel=0.02)
+        assert value(record, "r_dc_0_1s") > value(record, "r0")
+
+
+def test_the_pulse_end_check_is_recorded_and_small_where_the_circuit_is_exact(long_rest_records):
+    for record in fits(long_rest_records):
+        # Two branches in the data: the second order is exact up to the open-circuit voltage change in the
+        # last half sample interval (0.3 mV here, which the check does not model), the first order an
+        # effective branch that is close.
+        limit = 0.02 if record["attributes"]["order"] == 2 else 0.05
+        assert record["attributes"]["pulse_end_error_fraction"] < limit
+        assert abs(record["attributes"]["pulse_end_observed_mv"]) > 10.0
+        if record["attributes"]["order"] == 2:
+            assert abs(record["attributes"]["pulse_end_error_mv"]) < 0.6
+
+
+def test_parameters_that_do_not_reproduce_the_pulse_are_refused_and_store_no_value():
+    """A deviation at the end of the pulse that the relaxation does not show (here 30 mV in the last 3 samples
+    of every pulse, about half of its overpotential) is in the pulse but in no parameter: not provided."""
+
+    frame = syn.pulse_file([10.0] * 3, rest_s=1500.0)
+
+    def bump(voltage, start, end):
+        voltage[end - 3 : end] -= 0.03
+
+    records = analyse(_edit_pulses(frame, bump), mode="closed_form")
+    found = fits(records)
+    assert found
+    for record in found:
+        assert not record["attributes"]["provided"]
+        assert "pulse_end_not_reproduced" in record["attributes"]["not_provided_reasons"]
+        assert record["attributes"]["pulse_end_error_fraction"] > 0.1
+        assert record["metrics"]["r_dc_0_1s"]["status"] == "ok"
+        for name in PARAMETERS[record["attributes"]["order"]]:
+            assert record["metrics"][name]["value"] is None
+
+
+@pytest.fixture(scope="module")
+def short_rest_records():
+    return analyse(syn.pulse_file([10.0, 10.0, 10.0], rest_s=120.0), mode="closed_form")
+
+
+def test_a_short_rest_refuses_the_slow_branch_and_stores_no_value_for_it(short_rest_records):
+    second = fits(short_rest_records, 2)
+    assert second
+    for record in second:
+        assert not record["attributes"]["provided"]
+        reasons = record["attributes"]["not_provided_reasons"]
+        assert any(r.endswith("window_shorter_than_2_tau") for r in reasons), reasons
+        for name in PARAMETERS[2]:
+            assert record["metrics"][name]["value"] is None
+            assert record["metrics"][name]["status"] == "not_computable"
+        assert not any(key in record["attributes"] for key in ("r0", "r1", "tau1", "parameters"))
+
+
+def test_a_verdict_of_not_determined_is_final_and_does_not_go_to_pybop(monkeypatch, short_rest_records):
+    """The method is fixed by the structure of the unit, not shopped for by the outcome."""
+
+    monkeypatch.setattr(ecm_fit, "pybop_available", lambda: (_ for _ in ()).throw(AssertionError("PyBOP asked")))
+    records = analyse(syn.pulse_file([10.0, 10.0, 10.0], rest_s=120.0), mode="auto")
+    assert fits(records)
+    assert {r["attributes"]["method"] for r in fits(records)} == {"relaxation_closed_form"}
+    assert {r["attributes"]["fallback_reason"] for r in fits(records)} == {None}
+
+
+def test_single_pulses_do_not_need_pybop_in_auto_mode(monkeypatch):
+    monkeypatch.setattr(ecm_fit, "pybop_available", lambda: (False, "ModuleNotFoundError: pybop"))
+    records = analyse(syn.pulse_file([10.0, 10.0, 10.0], rest_s=1500.0), mode="auto")
+    assert all(r["attributes"]["provided"] for r in fits(records, 2))
+    assert not [r for r in records if r["record_id"] == "response.ecm_fit:unavailable"]
+
+
+def test_a_chain_of_pulses_is_not_fitted_by_the_closed_form(monkeypatch):
+    """The second pulse of a chain does not start from rest; ``closed_form`` says so and stops."""
+
+    monkeypatch.setattr(ecm_fit, "pybop_available", lambda: (_ for _ in ()).throw(AssertionError("PyBOP asked")))
+    records = analyse(syn.chain_file(), mode="closed_form")
+    chains = fits(records)
+    assert chains
+    for record in chains:
+        assert len(record["attributes"]["pulses"]) == 2
+        assert record["attributes"]["method"] == "relaxation_closed_form"
+        assert not record["attributes"]["provided"]
+        assert "multi_pulse_unit" in record["attributes"]["not_provided_reasons"]
+        assert record["metrics"]["r0"]["value"] is None
+
+
+def test_a_chain_without_pybop_is_not_provided_and_says_both_reasons(monkeypatch):
+    monkeypatch.setattr(ecm_fit, "pybop_available", lambda: (False, "ModuleNotFoundError: pybop"))
+    records = analyse(syn.chain_file(), mode="auto")
+    chains = fits(records)
+    assert chains
+    for record in chains:
+        a = record["attributes"]
+        assert a["method"] == "pybop_thevenin"
+        assert a["fallback_reason"] == "multi_pulse_unit"
+        assert not a["provided"]
+        assert a["not_provided_reasons"] == ["pybop_not_importable"]
+        assert record["metrics"]["r0"]["value"] is None
+
+
+def test_a_chain_goes_to_pybop_when_it_is_installed():
+    pytest.importorskip("pybop", reason="the ecm extra is not installed")
+    records = analyse(syn.chain_file(chains=2), mode="auto")
+    chains = fits(records)
+    assert chains
+    for record in chains:
+        assert record["attributes"]["method"] == "pybop_thevenin"
+        assert record["attributes"]["fallback_reason"] == "multi_pulse_unit"
+        assert record["method"]["provider"] == "PyBOP"
+    summary = next(r for r in records if r["record_type"] == "response.ecm_summary")
+    assert summary["attributes"]["fallback_reasons"] == {"multi_pulse_unit": len({r["attributes"]["unit"] for r in chains})}
+
+
+def test_a_numerical_failure_falls_back_to_pybop_and_says_why(monkeypatch):
+    pytest.importorskip("pybop", reason="the ecm extra is not installed")
+    monkeypatch.setattr(
+        ecm_fit, "fit_closed_form",
+        lambda data, n_rc, **kw: {"n_rc": n_rc, "failed": True, "errors": ["no_finite_solution"]},
+    )
+    records = analyse(syn.pulse_file([10.0] * 3, rest_s=1500.0), mode="auto")
+    found = fits(records)
+    assert found
+    for record in found:
+        assert record["attributes"]["method"] == "pybop_thevenin"
+        assert record["attributes"]["fallback_reason"] == "closed_form_failed: no_finite_solution"
+
+
+def test_a_numerical_failure_in_closed_form_mode_is_reported_not_hidden(monkeypatch):
+    monkeypatch.setattr(
+        ecm_fit, "fit_closed_form",
+        lambda data, n_rc, **kw: {"n_rc": n_rc, "failed": True, "errors": ["no_finite_solution"]},
+    )
+    records = analyse(syn.pulse_file([10.0] * 3, rest_s=1500.0), mode="closed_form")
+    for record in fits(records):
+        assert record["attributes"]["method"] == "relaxation_closed_form"
+        assert not record["attributes"]["provided"]
+        assert "optimiser_failed" in record["attributes"]["not_provided_reasons"]
+        assert record["metrics"]["r0"]["value"] is None
+
+
+def test_samples_starting_after_0_1_s_do_not_backfill_the_checkpoint(monkeypatch):
+    frame = syn.pulse_file([10.0] * 3, rest_s=1500.0, dt=0.05).filter(
+        (pl.col("current_a") >= -3.0) | (pl.col("step_time_s") > 0.1)
+    )
+    monkeypatch.setattr(ecm_fit, "pybop_available", lambda: (False, "PyBOP not installed"))
+    for mode, expected_method in (("closed_form", ecm_fit.CLOSED_FORM), ("auto", ecm_fit.PYBOP)):
+        found = fits(analyse(frame, mode=mode))
+        assert len(found) == 6
+        for record in found:
+            attrs = record["attributes"]
+            assert not attrs["provided"]
+            assert attrs["method"] == expected_method
+            assert record["metrics"]["r_dc_0_1s"]["reason"] == "dcir_time_not_bracketed"
+            assert record["metrics"]["r0"]["value"] is None
+            if mode == "auto":
+                assert attrs["fallback_reason"] == "dcir_time_not_bracketed"
+
+
+def test_scipy_nonconvergence_triggers_fallback_and_keeps_measured_dcir(monkeypatch):
+    from scipy import optimize
+
+    least_squares = optimize.least_squares
+
+    def stop_early(*args, **kwargs):
+        result = least_squares(*args, **{**kwargs, "max_nfev": 1})
+        assert not result.success and np.all(np.isfinite(result.x))
+        return result
+
+    monkeypatch.setattr(optimize, "least_squares", stop_early)
+    monkeypatch.setattr(ecm_fit, "pybop_available", lambda: (False, "PyBOP not installed"))
+    records = fits(analyse(syn.pulse_file([10.0] * 3, rest_s=1500.0)))
+    assert len(records) == 6
+    for record in records:
+        assert "least_squares did not converge" in record["attributes"]["fallback_reason"]
+        assert record["metrics"]["r_dc_0_1s"]["status"] == "ok"
+        assert record["metrics"]["r0"]["value"] is None
+
+
+def test_records_and_summary_validate_against_the_schemas(long_rest_records, short_rest_records):
+    for records in (long_rest_records, short_rest_records):
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": "test-run",
+            "cell_id": "synthetic",
+            "source": {},
+            "configuration": {},
+            "records": records,
+        }
+        errors = [e for e in validate_payload(payload, RESULTS_SCHEMA) if "source" not in e and "configuration" not in e]
+        assert errors == []
+        summary = compile_summary(records, run_id="test-run", cell_id="synthetic")
+        assert validate_payload(summary, SUMMARY_SCHEMA) == []
+
+
+def test_modes_are_validated_and_off_writes_nothing():
+    with pytest.raises(ValueError, match="ecm_fit must be one of"):
+        AnalysisConfig(ecm_fit="sometimes")
+    off = analyse(syn.pulse_file([10.0] * 3, rest_s=1500.0), mode="off")
+    assert not [r for r in off if r["record_type"] == "response.ecm_fit"]
+
+
+def test_the_closed_form_does_not_use_the_ocv_slope_or_the_capacity():
+    """The relaxation has a constant OCV and the step needs none: a file with no capacity still gives values."""
+
+    frame = syn.pulse_file([10.0] * 3, rest_s=1500.0)
+    cfg = AnalysisConfig(rest_current_threshold_a=1e-3, ecm_fit="closed_form")  # no voltage limits declared
+    records = analyze_test_structure(frame, cfg, cell_id="synthetic")
+    second = fits(records, 2)
+    assert second
+    assert all(r["attributes"]["provided"] for r in second), [r["attributes"]["not_provided_reasons"] for r in second]

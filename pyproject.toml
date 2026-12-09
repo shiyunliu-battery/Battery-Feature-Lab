@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "battery-feature-lab"
-version = "0.11.1"
+version = "0.11.2"
 description = "Battery time-series and electrochemical impedance spectroscopy analysis with traceable evidence."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -21,7 +21,7 @@ classifiers = [
   "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-  "battery-data-steward>=0.7.0,<0.8",
+  "battery-data-steward>=0.7.8,<0.8",
   "jsonschema>=4.26",
   "numpy>=1.26.4",
   "polars>=1.18,<2",
@@ -34,6 +34,7 @@ dev = ["pytest>=8.0", "ruff>=0.9"]
 # impedance 1.7.1 needs NumPy 1.x; pyarrow 26 requires NumPy 2 without declaring it.
 eis = ["eisfit==0.2.0", "impedance==1.7.1", "numpy>=1.26.4,<2", "pyarrow<26"]
 bdf = ["batterydf==0.1.0"]
+ecm = ["pybop>=26.10,<27"]
 ai = ["openai>=2,<3"]
 
 [project.urls]
@@ -54,3 +55,6 @@ target-version = "py311"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv]
+conflicts = [[{ extra = "eis" }, { extra = "ecm" }]]

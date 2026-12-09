@@ -78,6 +78,28 @@ def test_reported_capacity_is_validated_within_one_cycle() -> None:
     }
 
 
+def test_an_empty_direction_has_the_same_capacity_evidence_as_an_absent_column() -> None:
+    frame = pl.DataFrame(
+        {
+            "test_time_s": [0.0, 1.0, 2.0],
+            "current_a": [1.0, 1.0, 1.0],
+            "charge_capacity_ah": [0.0, 0.0003, 0.0006],
+        }
+    )
+    options = {
+        "sampling_interval_outlier_factor": 5.0,
+        "reported_capacity_finite_coverage_min": 0.99,
+    }
+    before, before_details = analysis_capacity(frame, **options)
+    with_placeholder = frame.with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("discharge_capacity_ah")
+    )
+    after, after_details = analysis_capacity(with_placeholder, **options)
+
+    np.testing.assert_array_equal(after, before)
+    assert after_details == before_details
+
+
 def test_analysis_frame_excludes_only_rows_without_finite_time() -> None:
     frame = pl.DataFrame(
         {
@@ -233,3 +255,30 @@ def test_unknown_cycle_origin_is_conservatively_unknown() -> None:
     report = SimpleNamespace(metadata={}, provenance=[])
 
     assert cycle_source(frame, report) == "unknown"
+
+
+def test_bds_report_outputs_are_recorded_as_portable_names(vendor_csv: Path, tmp_path: Path, monkeypatch) -> None:
+    """BDS 0.7.8 records where it wrote its own report files (metadata.report_outputs) as host paths; BFL keeps
+    only the file names, so a run in another folder writes the same report and metadata."""
+    real_convert = adapters.bds.convert
+
+    def convert(input_path, output_path, **kwargs):
+        report = real_convert(input_path, output_path, **kwargs)
+        sidecar = Path(output_path).with_suffix(Path(output_path).suffix + ".conversion-report.json")
+        report.metadata["report_outputs"] = {"json": str(sidecar.resolve())}
+        sidecar.write_text(json.dumps({"input_path": str(Path(input_path).resolve()), "output_path": str(Path(output_path).resolve()),
+                                       "metadata": {"report_outputs": {"json": str(sidecar.resolve())}}}), encoding="utf-8")
+        return report
+
+    monkeypatch.setattr(adapters.bds, "convert", convert)
+    out = tmp_path / "run"
+    out.mkdir()
+    _, report = adapters.convert_with_bds(vendor_csv, out / "normalized_data.bdf.parquet", out / "bds_conversion_report.json")
+    expected = {"json": "normalized_data.bdf.parquet.conversion-report.json"}
+    assert report.metadata["report_outputs"] == expected
+    written = json.loads((out / "bds_conversion_report.json").read_text(encoding="utf-8"))
+    assert written["metadata"]["report_outputs"] == expected
+    assert str(tmp_path) not in (out / "bds_conversion_report.json").read_text(encoding="utf-8")
+    sidecar = json.loads((out / "normalized_data.bdf.parquet.conversion-report.json").read_text(encoding="utf-8"))
+    assert sidecar == {"input_path": vendor_csv.name, "output_path": "normalized_data.bdf.parquet",
+                       "metadata": {"report_outputs": expected}}

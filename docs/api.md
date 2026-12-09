@@ -35,7 +35,6 @@ bfl.analyze(
     declared_protocol_name=None,
     formation_cycles_to_exclude=1,
     reference_window_size=4,
-    pulse_resistance_times_s=(10.0,),
     relaxation_checkpoints_s=(10.0, 30.0, 60.0, 300.0, 600.0, 1800.0),
     voltage_column=None,
     temperature_column=None,
@@ -59,11 +58,12 @@ six-file write contract.
 | `declared_protocol_name` | `str | None` | Caller declaration. BFL never infers a named protocol. |
 | `formation_cycles_to_exclude` | `int` | Number of earliest source cycle IDs excluded before evolution filtering. |
 | `reference_window_size` | `int` | Maximum complete comparable cycles in the capacity reference median. |
-| `pulse_resistance_times_s` | `tuple[float, ...]` | Positive PyProBE pulse response times. |
 | `relaxation_checkpoints_s` | `tuple[float, ...]` | Positive, unique rest-response checkpoints. |
 | `voltage_column` | `str | None` | Exact provider-output column selected as analysis voltage. Does not alter normalized data. |
 | `temperature_column` | `str | None` | Exact provider-output column selected as analysis temperature. Does not alter normalized data. |
-| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.3` defaults. |
+| `voltage_limits_v` | `tuple[float, float] | None` | The cell's lower and upper cutoff voltages; the state-of-charge basis checks run ends against them. |
+| `ecm_fit` | `str` | `auto` (default: fixed 0.1 s DC resistance and relaxation fit, PyBOP if that fit cannot run or converge), `closed_form`, `pybop` or `off`. See `docs/test-structure.md`. |
+| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.5` defaults. |
 
 Non-finite numbers, invalid ranges, empty channel names, unknown adapters, and unknown policy keys fail
 before analysis. Effective configuration is stored in `analysis_evidence.json` and contributes to the
@@ -109,7 +109,7 @@ sampling frequency.
 | Available capability | Added analysis |
 |---|---|
 | time + current | phases, current-shape modes, duration-weighted exposure, Ah throughput, current-squared exposure |
-| + voltage | power/energy, current-step response, paired profiles, eligible PyProBE analyses |
+| + voltage | power/energy, paired profiles, eligible PyProBE analyses |
 | + temperature | thermal envelope and temperature-conditioned response |
 | + source/joined cycle ID | structurally gated cycle/evolution analysis |
 | + capacity reference | C-rate and grounded SOC-dependent provider paths |
@@ -196,7 +196,6 @@ Common options:
 --temperature-column TEXT
 --formation-cycles-to-exclude INTEGER
 --reference-window-size INTEGER
---pulse-resistance-time-s FLOAT       # repeatable
 --relaxation-checkpoint-s FLOAT       # repeatable
 ```
 
@@ -225,15 +224,20 @@ response.rest_and_thermal
 response.relaxation_signature
 response.directional_energy_summary
 response.capacity_aligned_profile
-response.current_step
-response.current_step_summary
-response.pulse_resistance
+operation.pulse_block
+operation.gitt
+response.gitt_ocv
+operation.low_rate_run
+operation.soc_basis
+response.ocv_source
+response.ecm_fit
+response.ecm_summary
 response.ica_curve
 response.dva_curve
 evolution.capacity
 ```
 
-Operation mode vocabulary is closed: `constant_current_like`, `constant_voltage_like`, `pulse_like`,
+Operation mode vocabulary is closed: `constant_current_like`, `constant_voltage_like`,
 `dynamic_current`, and `unmatched`.
 
 ### Phase segment records
@@ -310,8 +314,8 @@ equilibrium; it does not say how far from equilibrium.
 
 ## Scientific limits exposed by the API
 
-- Local current-step resistance is an apparent terminal `delta-V/delta-I`, not intrinsic resistance
-  or SOH.
+- Resistances come from equivalent-circuit fits of each pulse and are model parameters of the fitted circuit,
+  not intrinsic resistance or SOH; no stand-alone terminal `delta-V/delta-I` resistance is reported (the ECM `R0` is a fit parameter).
 - Relaxation is finite terminal-voltage recovery, not equilibrium OCV.
 - Capacity-aligned coordinates are not SOC unless explicitly grounded.
 - Evolution requires source/joined cycle identity, structural completeness, and comparable operation:
@@ -321,3 +325,24 @@ equilibrium; it does not say how far from equilibrium.
   `evolution_temperature_difference_max_deg_c` (default 2 °C) is flagged.
 - The API does not return a named protocol, chemistry inference, safety diagnosis, ageing conclusion,
   or natural-language report.
+
+### Reported cycle capacity
+
+With a BDS version exposing `read_cycle_summary`, `analyze` also reads native Neware
+`Cycle` worksheets. To pair a BDS summary table with preprocessed samples, pass
+`cycle_summary=path_to_summary_parquet` (CLI `--cycle-summary`). The table must describe
+the same specimen and recording as those samples. A `response.reported_cycle_capacity`
+record preserves each original worksheet row and both directions of capacity. A difference
+is calculated only for an unambiguous cycle with matching recorded clock bounds. The
+independent integral holds the previous current between successive sample times. The
+disagreement flag uses a 1 mAh tolerance floor or the difference between the trapezoidal
+and previous-sample integrals, whichever is larger.
+
+For summary-only sources, use `bfl analyze-cycle-summary workbook.xlsx --output cycles.json` or
+`analyze_cycle_summary(input_path, output_path)`. An author worksheet can be mapped in BDS
+and passed as Parquet. These records report the supplied capacities; check-up conditions
+and the cumulative ageing cycle are properties of the test protocol.
+
+Cycle summaries keep timestamp ties in source order, with a warning. Ties contribute no
+elapsed duration. A backward source clock or an initial discharge with no observed
+preceding charge excludes that cycle from comparable capacity evolution.

@@ -118,7 +118,12 @@ def test_analyze_writes_index_metadata_evidence_and_calls_pyprobe(
     assert validation["record_counts"]["operation.window_summary"] == 1
     assert validation["record_counts"]["response.directional_energy_summary"] == 1
     assert validation["record_counts"]["response.relaxation_signature"] == 1
-    assert validation["record_counts"]["response.current_step_summary"] == 1
+    for removed in ("response.current_step", "response.current_step_summary", "response.pulse_resistance"):
+        assert removed not in validation["record_counts"]
+    # no terminal delta-V/delta-I resistance anywhere in the contract: resistances come from fits only
+    for payload in (results, evidence):
+        assert "apparent_dc_resistance" not in json.dumps(payload)
+    assert "pulse_resistance_times_s" not in evidence["configuration"]
     modes = {
         item["attributes"]["mode"]
         for item in evidence["records"]
@@ -222,7 +227,9 @@ def test_provider_error_does_not_use_local_cycle_summary_fallback(
 
 
 def test_public_api_is_exact() -> None:
-    assert bfl.__all__ == ["AnalysisResult", "TimeDomainResult", "analyze", "analyze_eis", "analyze_eis_time_domain"]
+    assert bfl.__all__ == [
+        "AnalysisResult", "TimeDomainResult", "analyze", "analyze_cycle_summary", "analyze_eis", "analyze_eis_time_domain"
+    ]
 
 
 def test_non_finite_metric_is_explicitly_not_computable() -> None:
@@ -409,7 +416,6 @@ def test_run_id_is_independent_of_output_location(tmp_path: Path) -> None:
     "kwargs",
     [
         {"nominal_capacity_ah": float("nan")},
-        {"pulse_resistance_times_s": (float("inf"),)},
         {"relaxation_checkpoints_s": (float("nan"),)},
         {"rest_current_threshold_a": float("nan")},
         {"sampling_interval_outlier_factor": float("inf")},

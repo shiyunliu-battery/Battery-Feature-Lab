@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 import pyprobe
 import scipy
-from pyprobe.analysis import cycling, differentiation, pulsing
+from pyprobe.analysis import cycling, differentiation
 from scipy.signal import find_peaks, peak_prominences
 
 from battery_feature_lab._version import PROVIDER_VERSION
@@ -60,9 +60,13 @@ def analyze_cycles(
     summaries: list[dict[str, Any]] = []
     first_cycle_id = cycle_ids[0] if cycle_ids else None
     last_cycle_id = cycle_ids[-1] if cycle_ids else None
+    active = frame.filter(pl.col("current_a").abs() > config.rest_current_threshold_a)
+    initial_discharge_cycle = (
+        active["cycle_index"][0] if active.height and active["current_a"][0] < 0 else None
+    )
     for cycle_id in cycle_ids:
-        cycle_frame = frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s")
-        cycle_py = pyprobe_frame.filter(pl.col("Cycle") == cycle_id).sort("Time [s]")
+        cycle_frame = frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s", maintain_order=True)
+        cycle_py = pyprobe_frame.filter(pl.col("Cycle") == cycle_id).sort("Time [s]", maintain_order=True)
         cycle_capacity, cycle_adapter_details = analysis_capacity(
             cycle_frame,
             sampling_interval_outlier_factor=(config.sampling_interval_outlier_factor),
@@ -79,6 +83,7 @@ def analyze_cycles(
             adapter_details=cycle_adapter_details,
             touches_dataset_start=cycle_id == first_cycle_id,
             touches_dataset_end=cycle_id == last_cycle_id,
+            initial_discharge=cycle_id == initial_discharge_cycle,
             config=config,
             cell_id=cell_id,
             provider_calls=provider_calls,
@@ -552,163 +557,6 @@ def _uncounted_wall_time(
     return json_number(float(divergence[pauses].sum())) or 0.0, int(pauses.sum())
 
 
-def analyze_pulses(
-    frame: pl.DataFrame,
-    pyprobe_frame: pl.DataFrame,
-    phases: list[dict[str, Any]],
-    cycle_summaries: list[dict[str, Any]],
-    *,
-    config: AnalysisConfig,
-    cell_id: str,
-    cycle_id: int | None,
-    provider_calls: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Use PyProBE for eligible pulse resistance records."""
-
-    selected_py = _select_py_cycle(pyprobe_frame, cycle_id)
-    reference_capacity = config.nominal_capacity_ah or _reference_capacity(cycle_summaries)
-    soc_anchor = _soc_anchor(cycle_summaries, cycle_id)
-    candidates = _pulse_candidates(
-        phases,
-        max(config.pulse_resistance_times_s),
-        rest_min_s=config.policy("current_step_rest_min_s"),
-        pulse_max_s=config.policy("current_step_pulse_max_s"),
-    )
-    if not candidates:
-        return [
-            _provider_unavailable_record(
-                record_id=f"response.pulse_resistance:{cycle_id}:unavailable",
-                record_type="response.pulse_resistance",
-                cell_id=cell_id,
-                cycle_id=cycle_id,
-                provider="PyProBE",
-                method="pulsing.get_resistances",
-                reason="no_interval_passed_pulse_rest_gate",
-                version=pyprobe.__version__,
-            )
-        ]
-    if reference_capacity is None or soc_anchor is None:
-        return [
-            _provider_unavailable_record(
-                record_id=f"response.pulse_resistance:{cycle_id}:unavailable",
-                record_type="response.pulse_resistance",
-                cell_id=cell_id,
-                cycle_id=cycle_id,
-                provider="PyProBE",
-                method="pulsing.get_resistances",
-                reason=(
-                    "no structurally complete cycle capacity coordinate for SOC anchoring"
-                    if soc_anchor is None
-                    else "no nominal capacity or structurally complete reference charge"
-                ),
-                version=pyprobe.__version__,
-            )
-        ]
-    records: list[dict[str, Any]] = []
-    for pulse_number, (rest, pulse) in enumerate(candidates, start=1):
-        start, end = rest["start"], pulse["end"]
-        window = selected_py.slice(start, end - start)
-        capacity = window["Capacity [Ah]"].cast(pl.Float64).to_numpy()
-        soc = np.clip((capacity - soc_anchor) / reference_capacity, 0.0, 1.0)
-        pulse_input = window.with_columns(pl.Series("SOC", soc))
-        columns = ["Time [s]", "Current [A]", "Voltage [V]", "Event", "SOC", "Capacity [Ah]"]
-        try:
-            result = pulsing.get_resistances(
-                pyprobe_result(pulse_input, columns),
-                r_times=list(config.pulse_resistance_times_s),
-            ).data
-            row = result.row(0, named=True)
-            provider_calls.append(
-                {
-                    "provider": "PyProBE",
-                    "method": "pulsing.get_resistances",
-                    "status": "ok",
-                    "source_interval": {
-                        "start_row": rest["source_interval"]["start_row"],
-                        "end_row": pulse["source_interval"]["end_row"],
-                    },
-                }
-            )
-            metrics = {
-                "ocv": metric(json_number(row.get("OCV [V]")), "V"),
-                "soc": metric(json_number(row.get("SOC")), "1"),
-                "r0": metric(json_number(row.get("R0 [Ohms]")), "ohm"),
-                "pulse_current": metric(
-                    json_number(
-                        np.nanmedian(window["Current [A]"].to_numpy()[-pulse["sample_count"] :])
-                    ),
-                    "A",
-                ),
-            }
-            for time_s in config.pulse_resistance_times_s:
-                value = _resistance_value(row, time_s)
-                metrics[f"r_{seconds_label(time_s)}s"] = metric(value, "ohm")
-            records.append(
-                make_record(
-                    record_id=f"response.pulse_resistance:{cycle_id}:{pulse_number}",
-                    record_type="response.pulse_resistance",
-                    cell_id=cell_id,
-                    cycle_scope=cycle_id,
-                    source_intervals=[
-                        {
-                            "start_row": rest["source_interval"]["start_row"],
-                            "end_row": pulse["source_interval"]["end_row"],
-                            "start_time_s": rest["source_interval"]["start_time_s"],
-                            "end_time_s": pulse["source_interval"]["end_time_s"],
-                        }
-                    ],
-                    attributes={
-                        "pulse_number": pulse_number,
-                        "soc_reference_capacity_ah": reference_capacity,
-                        "soc_capacity_coordinate_zero_ah": soc_anchor,
-                        "soc_reference_method": "complete_cycle_capacity_coordinate_minimum",
-                    },
-                    metrics=metrics,
-                    provider="PyProBE",
-                    method_name="pulsing.get_resistances",
-                    provider_version=pyprobe.__version__,
-                    parameters={
-                        "analysis_policy_version": ANALYSIS_POLICY_VERSION,
-                        "r_times_s": list(config.pulse_resistance_times_s),
-                        "minimum_preceding_rest_s": config.policy(
-                            "current_step_rest_min_s"
-                        ),
-                        "maximum_pulse_duration_s": config.policy(
-                            "current_step_pulse_max_s"
-                        ),
-                    },
-                    references=[PYPROBE_REFERENCE],
-                    interpretation_limits=[
-                        "Resistance values are method- and pulse-window-specific."
-                    ],
-                )
-            )
-        except Exception as exc:  # noqa: BLE001 - provider errors are audit data
-            provider_calls.append(
-                {
-                    "provider": "PyProBE",
-                    "method": "pulsing.get_resistances",
-                    "status": "error",
-                    "error": str(exc),
-                    "source_interval": pulse["source_interval"],
-                }
-            )
-            records.append(
-                _provider_unavailable_record(
-                    record_id=f"response.pulse_resistance:{cycle_id}:{pulse_number}",
-                    record_type="response.pulse_resistance",
-                    cell_id=cell_id,
-                    cycle_id=cycle_id,
-                    provider="PyProBE",
-                    method="pulsing.get_resistances",
-                    reason=f"provider_error: {exc}",
-                    version=pyprobe.__version__,
-                    source_interval=pulse["source_interval"],
-                )
-            )
-    return records
-
-
 def analyze_ica_dva(
     frame: pl.DataFrame,
     pyprobe_frame: pl.DataFrame,
@@ -938,6 +786,7 @@ def _cycle_record(
     adapter_details: dict[str, Any],
     touches_dataset_start: bool,
     touches_dataset_end: bool,
+    initial_discharge: bool,
     config: AnalysisConfig,
     cell_id: str,
     provider_calls: list[dict[str, Any]],
@@ -959,14 +808,19 @@ def _cycle_record(
     warning_flags: list[str] = []
     if cycle_id_source not in {"source", "joined"}:
         structural_flags.append(f"cycle_id_{cycle_id_source}")
+    if initial_discharge:
+        structural_flags.append("initial_discharge_without_observed_charge")
     if not has_charge:
         structural_flags.append("charge_phase_missing")
     if not has_discharge:
         structural_flags.append("discharge_phase_missing")
     if coverage < minimum_coverage:
         structural_flags.append("integration_coverage_below_policy_minimum")
-    if interval.non_positive_interval_count:
-        structural_flags.append("non_positive_time_interval")
+    acquired = frame.sort("_source_row")["test_time_s"].to_numpy() if "_source_row" in frame else time
+    if np.any(np.diff(acquired) < 0):
+        structural_flags.append("backward_test_time")
+    if np.any(np.diff(time) == 0):
+        warning_flags.append("source_time_ties")
     if interval.sampling_interval_outlier_count:
         warning_flags.append("sampling_interval_outlier")
     if touches_dataset_start and len(current) and abs(current[0]) > config.rest_current_threshold_a:
@@ -1213,42 +1067,6 @@ def _reference_capacity(summaries: list[dict[str, Any]]) -> float | None:
     return float(np.median(values[:4])) if values else None
 
 
-def _soc_anchor(summaries: list[dict[str, Any]], cycle_id: int | None) -> float | None:
-    """Return a capacity-coordinate zero only from the selected complete cycle."""
-
-    for item in summaries:
-        if (
-            item.get("complete")
-            and item.get("cycle_id") == cycle_id
-            and item.get("capacity_coordinate_min_ah") is not None
-        ):
-            return float(item["capacity_coordinate_min_ah"])
-    return None
-
-
-def _pulse_candidates(
-    phases: list[dict[str, Any]],
-    required_time: float,
-    *,
-    rest_min_s: float,
-    pulse_max_s: float,
-) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    output = []
-    for index, segment in enumerate(phases):
-        if index == 0 or segment["phase"] == "rest":
-            continue
-        rest = phases[index - 1]
-        if (
-            rest["phase"] == "rest"
-            and rest["duration_s"] >= rest_min_s
-            and segment["duration_s"] <= pulse_max_s
-            and segment["duration_s"] >= required_time
-            and rest["duration_s"] >= segment["duration_s"]
-        ):
-            output.append((rest, segment))
-    return output
-
-
 def _diagnostic_ineligibility(
     frame: pl.DataFrame,
     py_frame: pl.DataFrame,
@@ -1292,19 +1110,6 @@ def _diagnostic_ineligibility(
     elif float(np.nanmedian(np.abs(current)) / reference_capacity) > maximum_c_rate:
         reasons.append("equivalent_c_rate_above_diagnostic_policy_maximum")
     return reasons
-
-
-def _resistance_value(row: dict[str, Any], time_s: float) -> float | int | None:
-    candidates = (
-        f"R_{seconds_label(time_s)}s [Ohms]",
-        f"R_{time_s}s [Ohms]",
-        f"R_{time_s:g}s [Ohms]",
-        f"R_{float(time_s):.1f}s [Ohms]",
-    )
-    for name in candidates:
-        if name in row:
-            return json_number(row[name])
-    return None
 
 
 def _curve_peaks(
@@ -1384,7 +1189,7 @@ def _interpolate_checkpoint(
 def _select_cycle(frame: pl.DataFrame, cycle_id: int | None) -> pl.DataFrame:
     if cycle_id is None or "cycle_index" not in frame.columns:
         return frame.sort("test_time_s")
-    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s")
+    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s", maintain_order=True)
 
 
 def _frame_source_interval(frame: pl.DataFrame) -> dict[str, Any]:

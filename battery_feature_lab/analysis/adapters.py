@@ -97,6 +97,9 @@ def prepare_input_handoff(
             conformance = _validate_bds_partial_handoff(frame, payload)
             staged_data.replace(normalized_path)
             staged_report.replace(report_path)
+            sidecar = staged_data.with_name(staged_data.name + ".conversion-report.json")
+            if sidecar.is_file():
+                sidecar.replace(normalized_path.with_name(sidecar.name))
         return InputHandoff(
             frame=frame,
             adapter="bds",
@@ -321,12 +324,33 @@ def convert_with_bds(
     # locations with portable artifact references before public serialization.
     report.input_path = artifact_reference(input_path)
     report.output_path = artifact_reference(normalized_path)
-    if "report_outputs" in report.metadata:
-        report.metadata["report_outputs"] = {"json": artifact_reference(report_path)}
+    # BDS 0.7.8 also records where it wrote its own report files (metadata.report_outputs), as host paths
+    outputs = report.metadata.get("report_outputs") if isinstance(getattr(report, "metadata", None), dict) else None
+    if isinstance(outputs, dict):
+        report.metadata["report_outputs"] = {fmt: artifact_reference(path) for fmt, path in outputs.items()}
+        _portable_sidecar(normalized_path)
     report.write_json(report_path)
     exported = pl.read_parquet(normalized_path)
     canonical = exported.rename(_bdf_renames(exported.columns)).with_row_index("_source_row")
     return canonical, report
+
+
+def _portable_sidecar(normalized_path: Path) -> None:
+    """The conversion report BDS writes beside the Parquet in BFL's output folder holds the same host paths
+    (input_path, output_path, metadata.report_outputs): replace them with file names, as in BFL's own copy, so the
+    folder's files do not depend on where the run was made."""
+
+    sidecar = normalized_path.with_suffix(normalized_path.suffix + ".conversion-report.json")
+    if not sidecar.is_file():
+        return
+    payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    for key in ("input_path", "output_path"):
+        if isinstance(payload.get(key), str):
+            payload[key] = artifact_reference(payload[key])
+    metadata = payload.get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("report_outputs"), dict):
+        metadata["report_outputs"] = {fmt: artifact_reference(p) for fmt, p in metadata["report_outputs"].items()}
+    sidecar.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _bdf_renames(columns: list[str], labels: dict[str, str] | None = None) -> dict[str, str]:
@@ -356,7 +380,7 @@ def prepare_analysis_frame(frame: pl.DataFrame) -> tuple[pl.DataFrame, dict[str,
     time = frame["test_time_s"].cast(pl.Float64, strict=False)
     valid_time = time.is_not_null() & time.is_finite()
     excluded = frame.filter(~valid_time)
-    usable = frame.filter(valid_time).sort("test_time_s")
+    usable = frame.filter(valid_time).sort("test_time_s", maintain_order=True)
     if usable.is_empty():
         raise ValueError("BDS output has no rows with finite test time")
     excluded_rows = (
@@ -671,7 +695,9 @@ def _net_capacity(
     reported_capacity_finite_coverage_min: float,
 ) -> tuple[np.ndarray, str, list[str]]:
     flags: list[str] = []
-    if {"charge_capacity_ah", "discharge_capacity_ah"} <= set(frame.columns):
+    directional = ("charge_capacity_ah", "discharge_capacity_ah")
+    # A one-direction BDS export can include an empty placeholder for the other counter.
+    if all(name in frame.columns and frame[name].null_count() < frame.height for name in directional):
         charge = frame["charge_capacity_ah"].cast(pl.Float64, strict=False).to_numpy()
         discharge = frame["discharge_capacity_ah"].cast(pl.Float64, strict=False).to_numpy()
         _, charge_flags = reported_delta(charge)

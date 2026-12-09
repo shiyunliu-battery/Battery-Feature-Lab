@@ -47,3 +47,9 @@ benchmark.
 Saved notebook outputs record the software versions that produced them. The Zhang et al. example
 was run with BFL 0.6.0 and eisfit 0.1.1; re-running it with a later release regenerates the
 outputs, for example adding the multistart near-best ranges reported from eisfit 0.2.0.
+
+The Catenaro and Onori outputs under `outputs/` were made before BFL removed the terminal
+`delta-V/delta-I` records (`response.current_step`, `response.current_step_summary`,
+`response.pulse_resistance`) and the `pulse_like` operation mode (see `CHANGELOG.md`). They still hold
+those records and the notebook's printed output still shows them; the experiment has no pulse, so they carry no
+resistance. Re-run the notebook with the downloaded data to regenerate them.

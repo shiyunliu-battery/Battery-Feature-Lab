@@ -22,5 +22,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - run: uv sync --extra dev --extra eis
-      - run: uv run ruff check .
+      - run: uv run --no-sync ruff check .
       - run: uv run --no-sync pytest -q
+
+  ecm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --extra dev --extra ecm
+      - run: uv run --no-sync python -c "import pybop"
+      - run: uv run --no-sync pytest -q tests/test_test_structure.py tests/test_ecm_fit.py tests/test_ecm_closed_form.py
