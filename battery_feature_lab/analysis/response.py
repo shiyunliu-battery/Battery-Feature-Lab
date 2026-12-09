@@ -11,7 +11,7 @@ import polars as pl
 import pyprobe
 import scipy
 from pyprobe.analysis import cycling, differentiation
-from scipy.signal import find_peaks, peak_prominences
+from scipy.signal import convolve, find_peaks, peak_prominences
 
 from battery_feature_lab._version import PROVIDER_VERSION
 from battery_feature_lab.analysis.adapters import (
@@ -38,6 +38,7 @@ from battery_feature_lab.analysis.schema import (
 
 PYPROBE_REFERENCE = "https://doi.org/10.21105/joss.07474"
 LEAN_REFERENCE = "https://doi.org/10.1016/j.etran.2020.100051"
+LEAN_SMOOTHING_FILTER = (0.0668, 0.2417, 0.383, 0.2417, 0.0668)
 
 
 def analyze_cycles(
@@ -634,12 +635,20 @@ def analyze_ica_dva(
                     x_name,
                     y_name,
                     k=1,
+                    gradient="dxdy",
+                    smoothing_filter=[1.0],
                     section="longest",
                 ).data
                 x = result[x_name].cast(pl.Float64).to_numpy()
-                y = result[derivative].cast(pl.Float64).to_numpy()
-                finite = np.isfinite(x) & np.isfinite(y)
+                inverse = result[f"d({x_name})/d({y_name})"].cast(pl.Float64).to_numpy()
+                # PyProBE's reciprocal leaves the output uninitialized in empty LEAN bins.
+                supported = np.isfinite(inverse) & (inverse != 0)
+                gradient = np.divide(1.0, inverse, out=np.zeros_like(inverse), where=supported)
+                y = convolve(gradient, LEAN_SMOOTHING_FILTER, mode="same", method="direct")
+                finite = supported & np.isfinite(x) & np.isfinite(y)
                 x, y = x[finite], y[finite]
+                if not len(x):
+                    raise ValueError("LEAN derivative has no supported bins")
                 provider_calls.append(
                     {
                         "provider": "PyProBE",
@@ -720,7 +729,8 @@ def analyze_ica_dva(
                             "analysis_policy_version": ANALYSIS_POLICY_VERSION,
                             "k": 1,
                             "section": "longest",
-                            "smoothing_filter": [0.0668, 0.2417, 0.383, 0.2417, 0.0668],
+                            "smoothing_filter": list(LEAN_SMOOTHING_FILTER),
+                            "empty_bin_handling": "zero_contribution_to_smoothing_and_omitted",
                             "peak_prominence_fraction": config.policy(
                                 "diagnostic_peak_prominence_fraction"
                             ),

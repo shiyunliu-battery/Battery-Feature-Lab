@@ -20,6 +20,8 @@ is not established is refused.
   `cycle_summary=` / `--cycle-summary` pairs a summary table with preprocessed samples, and
   `analyze_cycle_summary` / `bfl analyze-cycle-summary` reads a summary-only source. Source clock ties are kept.
 - An empty directional capacity column (a one-direction BDS export's placeholder) counts as absent.
+- ICA/DVA uses PyProBE's LEAN histogram without its uninitialized reciprocal values. Empty bins
+  contribute zero to smoothing and are omitted from the reported curve and peak search.
 - BDS report locations are recorded as portable file names.
 - Pulse ECM (`docs/test-structure.md`): where no samples bracket 0.1 s, the closed form anchors `R0` at the first
   settled sample on the current plateau (`r0_anchor: first_valid_sample`, its step time in `r0_anchor_s`, the raw
