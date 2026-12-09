@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-09
+
+Breaking: the stand-alone terminal resistance records are removed (below), and a BDS handoff whose current direction
+is not established is refused.
+
+- Require Battery Data Steward 0.7.9 or later (`>=0.7.9,<0.8`). It detects Arbin MITS Pro exports with spaced
+  headers, so their charge-positive convention is known, and maps Arbin's DC internal resistance. The development
+  lock holds BDS 0.7.9.
+- BDS handoff: current must be shown charge-positive, by the source convention (BDS adapter, mapping profile or
+  status column) or by BDS's adjacent-pair voltage check agreeing with high confidence; BFL now runs that check.
+  Otherwise the run stops with `current-sign-unverified`, and a check that finds the voltage moving against the
+  current stops it with `current-sign-contradicted`; nothing is written to the output folder. A formal BDF input
+  with a BDS conversion report beside it is held to the same rule.
+- Reported cycle capacity (`docs/api.md`): with BDS `read_cycle_summary`, native Neware `Cycle` worksheets become
+  `response.reported_cycle_capacity` records, compared with the sample integral where cycle and clock bounds match;
+  `cycle_summary=` / `--cycle-summary` pairs a summary table with preprocessed samples, and
+  `analyze_cycle_summary` / `bfl analyze-cycle-summary` reads a summary-only source. Source clock ties are kept.
+- An empty directional capacity column (a one-direction BDS export's placeholder) counts as absent.
+- ICA/DVA uses PyProBE's LEAN histogram without its uninitialized reciprocal values. Empty bins
+  contribute zero to smoothing and are omitted from the reported curve and peak search.
+- BDS report locations are recorded as portable file names.
 - Pulse ECM (`docs/test-structure.md`): where no samples bracket 0.1 s, the closed form anchors `R0` at the first
   settled sample on the current plateau (`r0_anchor: first_valid_sample`, its step time in `r0_anchor_s`, the raw
   step in `r0_anchor_sample`; settled: the next sample moves by at most `ecm_first_sample_settle_fraction`, 0.25, of

@@ -41,6 +41,31 @@ def _assert_portable_json(value) -> None:
         assert not PurePosixPath(value).is_absolute(), value
 
 
+def test_lean_empty_bins_are_omitted_from_curves(
+    vendor_csv: Path, tmp_path: Path, monkeypatch
+) -> None:
+    def sparse_lean(_data, x, y, *, gradient, smoothing_filter, **_kwargs):
+        assert gradient == "dxdy"
+        assert smoothing_filter == [1.0]
+        return SimpleNamespace(
+            data=pl.DataFrame({x: [0.0, 1.0, 2.0, 3.0, 4.0], f"d({x})/d({y})": [2, 0, 2, 2, 2]})
+        )
+
+    monkeypatch.setattr(response.differentiation, "differentiate_lean", sparse_lean)
+    result = bfl.analyze(vendor_csv, tmp_path / "out", nominal_capacity_ah=1.0)
+    evidence = json.loads(result.analysis_evidence_path.read_text(encoding="utf-8"))
+    curves = [
+        record for record in evidence["records"]
+        if record["record_type"] in {"response.ica_curve", "response.dva_curve"}
+        and record.get("series")
+    ]
+    assert {curve["record_type"] for curve in curves} == {"response.ica_curve", "response.dva_curve"}
+    for curve in curves:
+        assert curve["series"]["x"] == [0.0, 2.0, 3.0, 4.0]
+        assert curve["series"]["y"] == pytest.approx([0.2249, 0.37915, 0.4332, 0.34575])
+        assert curve["metrics"]["point_count"]["value"] == 4
+
+
 def test_analyze_writes_index_metadata_evidence_and_calls_pyprobe(
     vendor_csv: Path, tmp_path: Path, monkeypatch
 ) -> None:
