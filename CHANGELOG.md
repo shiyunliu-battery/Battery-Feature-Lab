@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Pulse ECM (`docs/test-structure.md`): where no samples bracket 0.1 s, the closed form anchors `R0` at the first
+  settled sample on the current plateau (`r0_anchor: first_valid_sample`, its step time in `r0_anchor_s`, the raw
+  step in `r0_anchor_sample`; settled: the next sample moves by at most `ecm_first_sample_settle_fraction`, 0.25, of
+  the step so far) instead of falling back to PyBOP. `r_dc_0_1s` stays unavailable there. The latency rule against
+  the fastest resolved time constant applies to either anchor (`R0:first_valid_sample_not_early_against_resolved_tau`).
+  On an Arbin HiNa 10 Ah pulse file and an LG HG2 HPPC file, whose first pulse samples are logged 0.2 to 1 ms after
+  0.1 s, the provided fits rise from 0 to 31 and from 2 to 39 of 80; a Neware pack with a bracketed 0.1 s is unchanged.
 - GITT (`docs/test-structure.md`): each titration is its own `response.gitt_ocv` table, from the rest before
   step 1 to the rest after the last step, with charge since step 1, SOC where the file has a basis, rest duration
   and end-of-rest drift; charge and discharge titrations are no longer interleaved in `response.ocv_source:gitt`,

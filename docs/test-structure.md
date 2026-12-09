@@ -94,6 +94,14 @@ that is not the main one, its `fallback_reason`.
 - `R0` is the effective series resistance after subtracting the fitted branches' contribution at 0.1 s,
   `sum_k R_k (1 - exp(-0.1 / tau_k))`. The finite-time DC resistance is retained independently of the
   fit outcome. For a multi-pulse unit it describes the first pulse.
+- Where no samples bracket 0.1 s (`dcir_time_not_bracketed`, `dcir_bracket_wider_than_0_2_s`), `R0` is anchored
+  instead at the first sample on the current plateau after which the voltage moves by at most a quarter of the step
+  so far (`ecm_first_sample_settle_fraction`; some cyclers log the first sample of a step with the new current but
+  a voltage part-way). The step is taken against the same rest baseline and step clock, and the branches' share is
+  subtracted at that sample's time. The record gives `r0_anchor` (`dc_resistance_0_1s` or `first_valid_sample`),
+  `r0_anchor_s` and, for the first sample, `r0_anchor_sample` with the uncorrected step. `r_dc_0_1s` is not
+  backfilled. The later the anchor, the more polarization faster than the resolved branches `R0` absorbs: on
+  real HG2 and HiNa pulses, re-anchoring at 0.2 s instead of about 0.1 s raised `R0` by a median of 2.8 % and 0.6 %.
 - Each branch is read from the relaxation after the pulse: `v(s) = v_inf + sum_k b_k exp(-s / tau_k)` with
   `b_k = I R_k (1 - exp(-T / tau_k))` for a pulse of duration `T` and current `I`, so `R_k = b_k / (I (1 - exp(-T / tau_k)))`
   and `C_k = tau_k / R_k`. The linear terms are solved exactly on a grid of time constants and the result is refined by
@@ -106,7 +114,7 @@ that is not the main one, its `fallback_reason`.
   leave faster polarization unresolved and absorbed by the effective series resistance.
 
 **Alternative, `pybop_thevenin`**, only where the closed form cannot be applied: a chain of pulses (the second does not
-start from rest; `fallback_reason: multi_pulse_unit`), a missing 0.1 s checkpoint, a window with too few finite samples, or a numerical failure of
+start from rest; `fallback_reason: multi_pulse_unit`), no `R0` anchor (neither 0.1 s nor a settled first sample), a window with too few finite samples, or a numerical failure of
 the closed form for the first order (`closed_form_failed: ...`). The unit is simulated from the relaxed state with
 `pybamm.equivalent_circuit.Thevenin` and fitted with `pybop.Problem` (RMSE cost, `SciPyMinimize`), from three starts,
 with the open-circuit voltage slope read from the state-of-charge basis. The observed voltage step over the current
@@ -118,7 +126,7 @@ for a second opinion.
 An order is provided only when every parameter is determined: no value is at its bound; the rest before the pulse is at
 least 3 time constants and the relaxation window at least 2; the branch exceeds 3 times the voltage noise; the relative
 RMSE is at most 0.1; for the closed form, the relative standard errors are at most 0.25
-(`ecm_closed_form_max_relative_se`), the pulse-end check passes and the 0.1 s anchor plus one sample interval is
+(`ecm_closed_form_max_relative_se`), the pulse-end check passes and the `R0` anchor plus one sample interval is
 at most 0.1 of the fastest time constant (`ecm_r0_latency_to_tau_max`); for PyBOP, the three starts agree; and, for the second order, the RMSE is
 at least 15 % below the first order's. An order that fails gets `not_computable` metrics, no stored value, and
 `not_provided_reasons` (for example `branch1:at_parameter_bound`, `branch2:rest_before_shorter_than_3_tau`,
