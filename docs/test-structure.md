@@ -78,7 +78,7 @@ last sample of the rests before the pulses). The first present of that order is 
 Only the parameters of a first- and a second-order Thevenin circuit are produced (`response.ecm_fit`,
 `response.ecm_summary`); there is no model to run. Each pulse is a fit unit; where the rests between a block's pulses
 fall into two clearly separate groups (the longest at least 3 times the shortest) the pulses joined by the short rests
-form one unit of at most 4. At most 40 units per file are evenly selected. Every record names its `method` and, when
+form one unit of at most 4. Every unit of the file is fitted; there is no cap on their number. Every record names its `method` and, when
 that is not the main one, its `fallback_reason`.
 
 **Main method, `relaxation_closed_form`**, for one pulse following a rest:

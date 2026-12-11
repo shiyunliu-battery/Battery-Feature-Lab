@@ -398,3 +398,18 @@ def test_the_closed_form_does_not_use_the_ocv_slope_or_the_capacity():
     second = fits(records, 2)
     assert second
     assert all(r["attributes"]["provided"] for r in second), [r["attributes"]["not_provided_reasons"] for r in second]
+
+
+def test_every_pulse_unit_is_fitted_with_no_cap_on_their_number():
+    # 48 single pulses: more than the 40 units an earlier version fitted at most, chosen evenly in time
+    frame = syn.pulse_file([2.0] * 48, current=1.0, rest_s=60.0, dt=0.1)
+    records = analyse(frame)
+    summary = next(r for r in records if r["record_type"] == "response.ecm_summary")["attributes"]
+    assert summary["units_in_file"] == summary["units_fitted"] == 48
+    units = {r["attributes"]["unit"] for r in records if r["record_type"] == "response.ecm_fit" and "unit" in r["attributes"]}
+    assert len(units) == 48
+
+
+def test_the_unit_cap_policy_no_longer_exists():
+    with pytest.raises(ValueError, match="unknown analysis_policy keys"):
+        AnalysisConfig(analysis_policy={"ecm_max_fits": 100})

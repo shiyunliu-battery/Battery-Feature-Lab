@@ -94,7 +94,6 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "capacity_agreement_fraction": 0.05,
     # Equivalent-circuit parameters: the 0.1 s DC resistance and post-pulse relaxation
     # (main method), and PyBOP (alternative; the ``ecm_start_*`` keys apply to it only).
-    "ecm_max_fits": 40.0,
     "ecm_plateau_tolerance": 0.05,
     # Where no samples bracket 0.1 s, the R0 anchor is the first plateau sample after which the voltage moves
     # by at most this fraction of the step so far.
@@ -163,7 +162,6 @@ class AnalysisConfig:
             "pulse_min_samples",
             "pulse_min_group_size",
             "gitt_min_steps",
-            "ecm_max_fits",
             "ecm_start_count",
         ):
             if not policy[integer_name].is_integer():

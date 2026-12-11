@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Equivalent-circuit fits: every pulse unit of a file is fitted. The `ecm_max_fits` policy (40 units, chosen evenly in
+  time) is removed. With pulses of alternating direction (HPPC discharge and charge pulses) the even choice fell on
+  one direction for long stretches, so whole SOC ranges of one direction were never assessed; and the main method,
+  the closed-form relaxation fit, is cheap enough that no cap is needed. `ecm_max_fits` in `analysis_policy` is now
+  an unknown key and is refused.
+
 ## 0.12.0 — 2026-12-09
 
 Breaking: the stand-alone terminal resistance records are removed (below), and a BDS handoff whose current direction

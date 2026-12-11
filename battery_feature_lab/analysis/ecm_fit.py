@@ -111,15 +111,6 @@ def build_units(signal: dict[str, Any], blocks: list[list[dict[str, Any]]]) -> l
     return units
 
 
-def select_units(units: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    """At most ``limit`` units, evenly spread over the file in time order."""
-
-    if len(units) <= limit:
-        return units
-    picks = np.unique(np.linspace(0, len(units) - 1, limit).round().astype(int))
-    return [units[int(i)] for i in picks]
-
-
 def _unit_window(signal: dict[str, Any], unit: dict[str, Any], post_cap_s: float) -> dict[str, Any] | None:
     segs = signal["segments"]
     first, last = unit["pulses"][0], unit["pulses"][-1]
@@ -717,8 +708,7 @@ def analyze_ecm(
     if mode == "pybop" and not pybop()[0]:
         return [_unavailable_record(cell_id, pybop_state["why"])]
     units = build_units(signal, blocks)
-    total_units = len(units)
-    units = select_units(units, int(config.policy("ecm_max_fits")))
+    total_units = len(units)   # every unit is fitted: there is no cap on their number
     segs = signal["segments"]
     capacity = soc_info.get("reference_capacity_ah")
     capacity_measured = soc_info.get("status") in (
@@ -946,14 +936,14 @@ _PYBOP_LIMITS = [
     ),
 ]
 _CLOSED_FORM_POLICY = (
-    "ecm_max_fits", "ecm_plateau_tolerance", "ecm_first_sample_settle_fraction",
+    "ecm_plateau_tolerance", "ecm_first_sample_settle_fraction",
     "ecm_pulse_end_error_max", "ecm_bound_margin_fraction",
     "ecm_min_rest_to_tau_ratio", "ecm_min_window_to_tau_ratio", "ecm_min_branch_to_noise_ratio",
     "ecm_closed_form_max_relative_se", "ecm_r0_latency_to_tau_max",
     "ecm_second_order_rmse_gain_min", "ecm_relative_rmse_max",
 )
 _PYBOP_POLICY = (
-    "ecm_max_fits", "ecm_start_count", "ecm_start_agreement_factor",
+    "ecm_start_count", "ecm_start_agreement_factor",
     "ecm_bound_margin_fraction", "ecm_min_rest_to_tau_ratio",
     "ecm_min_window_to_tau_ratio", "ecm_min_branch_to_noise_ratio",
     "ecm_second_order_rmse_gain_min", "ecm_relative_rmse_max",
