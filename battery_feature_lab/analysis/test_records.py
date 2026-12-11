@@ -248,26 +248,30 @@ def analyze_test_structure(
             )
         )
     for name, source in ocv.items():
-        records.append(
-            make_record(
-                record_id=f"response.ocv_source:{name}",
-                record_type="response.ocv_source",
-                source_intervals=[],
-                attributes={
-                    "source": name,
-                    "soc_scale": basis["scale"],
-                    "used_for_slopes": name == choice,
-                    "kind": source["kind"],
-                    "branch": source.get("branch"),
-                    "point_count": len(source["points"]),
-                    "alternatives_present": sorted(set(ocv) - {name}),
-                },
-                series={"soc": [p["soc"] for p in source["points"]],
-                        "voltage_v": [p["voltage_v"] for p in source["points"]]},
-                method_name="ocv_from_" + name,
-                **common(),
+        for branch, points in source["branches"].items():   # one record per branch: never merged
+            attributes = {
+                "source": name,
+                "soc_scale": basis["scale"],
+                "used_for_slopes": name == choice,
+                "kind": source["kind"],
+                "branch": branch,
+                "point_count": len(points),
+                "interpolated": False,
+                "alternatives_present": sorted(set(ocv) - {name}),
+            }
+            if source.get("selection"):
+                attributes["selection"] = source["selection"]
+            records.append(
+                make_record(
+                    record_id=f"response.ocv_source:{name}" + (f":{branch}" if branch else ""),
+                    record_type="response.ocv_source",
+                    source_intervals=[],
+                    attributes=attributes,
+                    series={"soc": [p["soc"] for p in points], "voltage_v": [p["voltage_v"] for p in points]},
+                    method_name="ocv_from_" + name,
+                    **common(),
+                )
             )
-        )
     ecm = analyze_ecm(
         signal, pulses, basis, ocv, choice, config=config, cell_id=cell_id,
         ocv_slope=ts.ocv_slope_v_per_soc,

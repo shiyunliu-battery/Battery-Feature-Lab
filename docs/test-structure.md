@@ -69,24 +69,38 @@ discharge capacity.
 
 ## Open-circuit voltage
 
-Sources are kept apart: `gitt` and `low_rate` (each the mean of its charge and discharge branches where both
-exist, else the one branch; the first titration or run of each direction is its branch) and `pulse_rest` (the
-last sample of the rests before the pulses). The first present of that order is used for the slope and the fits; `--ocv-source` overrides it. Each is a `response.ocv_source` record.
+Sources are kept apart, and so are the charge and discharge branches of each: nothing is averaged and nothing is
+interpolated. Every point is a measured value:
+
+- `gitt`: the last sample of each rest of a titration (a titration of 10 steps gives its 11 rest ends, no more);
+  the first titration of each direction is that branch.
+- `low_rate`: recorded samples of the first low-rate run of each direction, the run's first and last sample and the
+  first sample past each 1 % of SOC (a selection of samples, not a resampled curve).
+- `pulse_rest`: the last sample of the rests before the pulses, one per 1 % of SOC; its branch is not stated.
+
+Each branch is its own `response.ocv_source` record (`response.ocv_source:gitt:charge`, ...), with `interpolated:
+false`. The first source present of that order is used for the slope and the fits (`--ocv-source` overrides it), and
+a pulse takes the branch of its own direction, or a branch that is not stated; a charge pulse never takes a discharge
+branch, so where only the other branch exists it gets no slope.
 
 ## Equivalent circuit parameters
 
 Only the parameters of a first- and a second-order Thevenin circuit are produced (`response.ecm_fit`,
 `response.ecm_summary`); there is no model to run. Each pulse is a fit unit; where the rests between a block's pulses
 fall into two clearly separate groups (the longest at least 3 times the shortest) the pulses joined by the short rests
-form one unit of at most 4. At most 40 units per file are evenly selected. Every record names its `method` and, when
+form one unit of at most 4. Every unit of the file is fitted; there is no cap on their number. Every record names its `method` and, when
 that is not the main one, its `fallback_reason`.
 
 **Main method, `relaxation_closed_form`**, for one pulse following a rest:
 
 - `r_dc_0_1s` is calculated following Naylor Marlow, Chen and Wu (2024), [Degradation in parallel-connected
   lithium-ion battery packs under thermal gradients](https://doi.org/10.1038/s44172-023-00153-5), using
-  [`Calculate_HPPC_Resistance_Corr.m`](https://doi.org/10.5281/zenodo.10207731). The means of the last 11
-  pre-pulse samples give the rest baseline. Voltage and current are linearly interpolated at 0.1 s
+  [`Calculate_HPPC_Resistance_Corr.m`](https://doi.org/10.5281/zenodo.10207731). The rest baseline is the mean
+  of the rest samples in the last 2 s before the step began; a rest with no sample there (sparse logging) gives
+  its last sample, and the record flags `rest_baseline_last_sample_only`. The script averages the last 11 rest
+  samples (`rest.V(end-10:end)`), which span about 1-2 s at the 0.1-0.2 s rest logging of its own data
+  (`1S2P_Deg_1106_HPPC_000_Cyc`); BFL keeps that time, not the count. The record gives the number of baseline
+  samples, the rule (`rest_window` or `last_rest_sample`) and the gap from the last of them to the step. Voltage and current are linearly interpolated at 0.1 s
   (an exact sample can be used directly), then the voltage change is divided by the current change.
   The samples must be on the current plateau and at most 0.2 s apart. The step clock must agree with
   elapsed test time, or the rest and pulse must share the timestamp at the edge. The record gives

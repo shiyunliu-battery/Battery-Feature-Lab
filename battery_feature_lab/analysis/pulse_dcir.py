@@ -8,7 +8,13 @@ import numpy as np
 
 HPPC_REFERENCE = "https://doi.org/10.5281/zenodo.10207731"
 DCIR_TIME_S = 0.1
-REST_BASELINE_SAMPLES = 11
+# The rest baseline is the mean of the rest samples in the last REST_BASELINE_WINDOW_S before the pulse starts.
+# Naylor Marlow, Chen & Wu (2024), Calculate_HPPC_Resistance_Corr.m, average the last 11 rest samples
+# (rest.V(end-10:end)); in their BaSyTec data the rest is logged every 0.1-0.2 s, so those 11 samples span about
+# 1-2 s (checked on 1S2P_Deg_1106_HPPC_000_Cyc). A count of samples means a different time at another logging
+# rate (90 s at 10 s logging), so BFL keeps their time, not their count. A rest with no sample in the window
+# (sparse logging) gives its last sample, and the record says so.
+REST_BASELINE_WINDOW_S = 2.0
 STEP_CLOCK_TOLERANCE_S = 0.02
 
 
@@ -44,25 +50,32 @@ def step_clock(
 
 
 def _edge(
-    signal: dict[str, Any], pulse: dict[str, Any], rest_current_threshold_a: float
+    signal: dict[str, Any], pulse: dict[str, Any], rest_current_threshold_a: float,
+    window_s: float = REST_BASELINE_WINDOW_S,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """The step clock of a pulse and the rest baseline before it, or why they cannot be used."""
+    """The step clock of a pulse and the rest baseline before it, or why they cannot be used. The baseline is the
+    rest samples in the last ``window_s`` before the step began; where the rest has none there (sparse logging),
+    its last sample."""
     start = pulse["start"]
     clock = step_clock(signal, start, pulse["end"])
     if clock is None:
         return None, "pulse_step_clock_unverified"
     rest = signal["segments"][pulse["segment"] - 1]
-    baseline_start = start - REST_BASELINE_SAMPLES
-    if baseline_start < rest["start"]:
-        return None, "too_few_rest_samples_for_dcir_baseline"
-    baseline = slice(baseline_start, start)
+    rows = np.arange(rest["start"], start)
+    if rows.size == 0:
+        return None, "no_rest_sample_before_the_pulse"
+    times = signal["t"]
+    onset = clock[2]
+    in_window = rows[np.isfinite(times[rows]) & (times[rows] >= onset - window_s)]
+    baseline, rule = (in_window, "rest_window") if in_window.size else (rows[-1:], "last_rest_sample")
     current, voltage = signal["i"], signal["v"]
     if not np.all(np.isfinite(current[baseline])) or not np.all(np.isfinite(voltage[baseline])):
         return None, "nonfinite_dcir_baseline"
     if np.any(np.abs(current[baseline]) > rest_current_threshold_a):
         return None, "dcir_baseline_not_at_rest"
     return {
-        "start": start, "clock": clock[0], "elapsed": clock[1], "onset_time_s": clock[2], "baseline": baseline,
+        "start": start, "clock": clock[0], "elapsed": clock[1], "onset_time_s": onset, "baseline": baseline,
+        "baseline_rule": rule, "baseline_window_s": float(window_s),
         "baseline_v": float(np.mean(voltage[baseline])), "baseline_a": float(np.mean(current[baseline])),
     }, None
 
@@ -82,8 +95,11 @@ def _anchor(signal, edge, target_s, rows, voltage_v, current_a, threshold) -> tu
         "onset_time_s": edge["onset_time_s"],
         "sample_times_s": edge["elapsed"][rows - edge["start"]].tolist(),
         "sample_test_times_s": signal["t"][rows].tolist(),
-        "baseline_samples": REST_BASELINE_SAMPLES,
+        "baseline_samples": int(len(edge["baseline"])),
+        "baseline_rule": edge["baseline_rule"],
+        "baseline_window_s": edge["baseline_window_s"],
         "baseline_test_times_s": signal["t"][edge["baseline"]][[0, -1]].tolist(),
+        "baseline_gap_s": float(edge["onset_time_s"] - signal["t"][edge["baseline"][-1]]),
         "baseline_v": edge["baseline_v"],
         "baseline_a": edge["baseline_a"],
         "voltage_v": float(voltage_v),

@@ -78,8 +78,8 @@ def test_end_drift_is_the_slope_over_the_final_window(monkeypatch) -> None:
     assert metrics["preceding_load_end_voltage"]["value"] == pytest.approx(2.5)
     assert record["method"]["name"] == "rest_filter_with_interval_descriptors_v2"
     parameters = record["method"]["parameters"]
-    assert parameters["end_window_s"] == 600.0 and parameters["end_window_min_samples"] == 3
-    assert parameters["analysis_policy_version"] == ANALYSIS_POLICY_VERSION == "bfl.analysis-policy/0.5"
+    assert parameters["end_window_s"] == 600.0 and parameters["end_window_min_samples"] == 2
+    assert parameters["analysis_policy_version"] == ANALYSIS_POLICY_VERSION == "bfl.analysis-policy/0.6"
 
 
 def test_uncounted_wall_time_inside_the_rest_is_measured_and_flagged(monkeypatch) -> None:
@@ -109,7 +109,8 @@ def test_without_a_wall_clock_uncounted_time_is_not_computable(monkeypatch) -> N
 
 
 def test_short_rest_has_no_end_drift(monkeypatch) -> None:
-    record = _rest_record(monkeypatch, _rest_frames(rest_samples=2))
+    # a drift slope needs two samples in the end window; a rest logged once has none
+    record = _rest_record(monkeypatch, _rest_frames(rest_samples=1))
     metric = record["metrics"]["end_drift_rate"]
     assert metric["status"] == "not_computable"
     assert metric["reason"] == "fewer_than_minimum_samples_in_end_window"

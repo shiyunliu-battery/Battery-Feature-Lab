@@ -83,17 +83,18 @@ CHARGE = [(0.2808, 3.6394), (0.3247, 3.6524), (0.3687, 3.6663), (0.4126, 3.6829)
           (0.5005, 3.7278), (0.5444, 3.768), (0.5883, 3.824), (0.6322, 3.8766)]
 
 
-def test_charge_and_discharge_titrations_are_averaged_not_interleaved():
+def test_charge_and_discharge_titrations_stay_apart_as_their_measured_points():
     tables = [
         (direction, [{"soc": s, "voltage_v": v} for s, v in points])
         for direction, points in (("discharge", DISCHARGE), ("charge", CHARGE))
     ]
     sources = ts.ocv_sources({"segments": [], "v": np.array([])}, np.array([]), [], tables, [], CONFIG)
-    gitt = sources["gitt"]
-    assert gitt["branch"] == "mean of the charge and the discharge curve"
-    soc = np.array([p["soc"] for p in gitt["points"]])
-    assert np.all(np.diff(soc) > 0)
-    d, c = np.array(DISCHARGE)[::-1], np.array(CHARGE)
-    for p in gitt["points"]:
-        expected = (np.interp(p["soc"], d[:, 0], d[:, 1]) + np.interp(p["soc"], c[:, 0], c[:, 1])) / 2
-        assert p["voltage_v"] == pytest.approx(expected)
+    branches = sources["gitt"]["branches"]
+    assert set(branches) == {"charge", "discharge"}
+    # every point is a titration's measured rest end, nothing interpolated or averaged
+    assert [(p["soc"], p["voltage_v"]) for p in branches["discharge"]] == sorted(DISCHARGE)
+    assert [(p["soc"], p["voltage_v"]) for p in branches["charge"]] == sorted(CHARGE)
+    # a charge pulse never takes the discharge branch's slope
+    only_discharge = {"kind": "points", "branches": {"discharge": branches["discharge"]}}
+    assert ts.ocv_slope_v_per_soc(only_discharge, 0.45, direction="charge") is None
+    assert ts.ocv_slope_v_per_soc(only_discharge, 0.45, direction="discharge") is not None

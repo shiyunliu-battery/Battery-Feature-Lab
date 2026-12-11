@@ -13,7 +13,7 @@ SCHEMA_VERSION = "bfl.analysis/0.1"
 SUMMARY_SCHEMA_VERSION = "bfl.summary/0.1"
 METADATA_SCHEMA_VERSION = "bfl.metadata/0.1"
 VALIDATION_SCHEMA_VERSION = "bfl.validation/0.1"
-ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.5"
+ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.6"
 ECM_FIT_MODES = ("auto", "closed_form", "pybop", "off")
 DEFAULT_RELAXATION_CHECKPOINTS_S = (10.0, 30.0, 60.0, 300.0, 600.0, 1800.0)
 
@@ -37,7 +37,7 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "step_plateau_cv_max": 0.05,
     "relaxation_summary_min_count": 3.0,
     "relaxation_end_window_s": 600.0,
-    "relaxation_end_window_min_samples": 3.0,
+    "relaxation_end_window_min_samples": 2.0,   # a drift slope needs two samples; the window is in seconds
     "clock_divergence_min_s": 120.0,
     "curve_voltage_tolerance_v": 0.0005,
     "curve_max_points": 1000.0,
@@ -76,7 +76,7 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     # Test structure (pulses, GITT, low-rate runs, state-of-charge basis). Defaults are first
     # choices that await domain review; every record states the values it used.
     "pulse_max_capacity_fraction": 0.05,
-    "pulse_min_samples": 3.0,
+    "pulse_min_samples": 2.0,   # a step logged twice (start and end) is a step; its duration is checked in seconds
     "pulse_min_group_size": 3.0,
     "pulse_duration_relative_tolerance": 0.1,
     "pulse_block_gap_capacity_fraction": 0.3,
@@ -94,7 +94,6 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "capacity_agreement_fraction": 0.05,
     # Equivalent-circuit parameters: the 0.1 s DC resistance and post-pulse relaxation
     # (main method), and PyBOP (alternative; the ``ecm_start_*`` keys apply to it only).
-    "ecm_max_fits": 40.0,
     "ecm_plateau_tolerance": 0.05,
     # Where no samples bracket 0.1 s, the R0 anchor is the first plateau sample after which the voltage moves
     # by at most this fraction of the step so far.
@@ -163,7 +162,6 @@ class AnalysisConfig:
             "pulse_min_samples",
             "pulse_min_group_size",
             "gitt_min_steps",
-            "ecm_max_fits",
             "ecm_start_count",
         ):
             if not policy[integer_name].is_integer():
