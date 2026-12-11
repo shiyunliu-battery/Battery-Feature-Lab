@@ -7,6 +7,11 @@
   one direction for long stretches, so whole SOC ranges of one direction were never assessed; and the main method,
   the closed-form relaxation fit, is cheap enough that no cap is needed. `ecm_max_fits` in `analysis_policy` is now
   an unknown key and is refused.
+- Pulse DC resistance and the R0 anchor: the rest baseline is the rest samples in the last 2 s before the step,
+  not the last 11 samples. Naylor Marlow, Chen and Wu's script averages 11 samples, about 1-2 s of their 0.1-0.2 s
+  rest logging; at other rates the same count meant another time (90 s at 10 s logging) or refused a rest logged
+  sparsely (LG HG2 at 45 °C: 6 samples in 240 s), which then went to PyBOP. A rest with no sample in the window
+  gives its last sample, flagged `rest_baseline_last_sample_only`. `too_few_rest_samples_for_dcir_baseline` is gone.
 
 ## 0.12.0 — 2026-12-09
 

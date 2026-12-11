@@ -91,7 +91,13 @@ def test_the_method_is_recorded_and_the_fallback_is_empty(long_rest_records):
         assert record["attributes"]["r0_anchor_s"] == pytest.approx(0.1)
         checkpoint = record["attributes"]["dc_resistance_checkpoint"]
         assert checkpoint["sample_times_s"] == pytest.approx([0.1])
-        assert checkpoint["baseline_samples"] == 11
+        assert checkpoint["baseline_window_s"] == 2.0
+        if checkpoint["baseline_rule"] == "rest_window":   # rests between pulses are logged every second
+            assert 1 <= checkpoint["baseline_samples"] <= 3
+        else:   # the first pulse follows a rest logged every 10 s: its last sample, flagged
+            assert checkpoint["baseline_rule"] == "last_rest_sample" and checkpoint["baseline_samples"] == 1
+            assert checkpoint["baseline_gap_s"] > 2.0
+            assert "rest_baseline_last_sample_only" in record["quality"]["flags"]
         assert value(record, "r_dc_0_1s") > value(record, "r0")
     summary = next(r for r in long_rest_records if r["record_type"] == "response.ecm_summary")
     assert summary["attributes"]["units_by_method"] == {"relaxation_closed_form": 3, "pybop_thevenin": 0}
@@ -126,7 +132,9 @@ def test_fixed_time_resistance_uses_both_interpolations_and_the_rest_mean():
     assert reason is None
     assert measured["sample_times_s"] == pytest.approx([0.07, 0.13])
     assert measured["onset_time_s"] == pytest.approx(10.0)
-    assert measured["value_ohm"] == pytest.approx((3.55 - 3.805) / (-5.0 - 0.0004))
+    # the baseline is the rest samples in the last 2 s before the step (t = 8, 9, 10 s), not a count of samples
+    assert measured["baseline_samples"] == 3 and measured["baseline_rule"] == "rest_window"
+    assert measured["value_ohm"] == pytest.approx((3.55 - 3.809) / (-5.0 - 0.00072))
 
     signal["i"][11] = -2.0
     measured, reason = pulse_checkpoint(
@@ -413,3 +421,46 @@ def test_every_pulse_unit_is_fitted_with_no_cap_on_their_number():
 def test_the_unit_cap_policy_no_longer_exists():
     with pytest.raises(ValueError, match="unknown analysis_policy keys"):
         AnalysisConfig(analysis_policy={"ecm_max_fits": 100})
+
+
+def _sparse_rest_signal(rest_dt):
+    """Six rest samples logged every ``rest_dt`` seconds, then a pulse sampled every 0.05 s."""
+    rest_t = np.arange(6) * rest_dt
+    onset = rest_t[-1] + 30.0   # the rest's last sample is 30 s before the step
+    elapsed = np.arange(1, 6) * 0.05
+    return {
+        "t": np.r_[rest_t, onset + elapsed],
+        "i": np.r_[np.zeros(6), np.full(5, -5.0)],
+        "v": np.r_[np.linspace(3.79, 3.80, 6), [3.55, 3.54, 3.535, 3.53, 3.525]],
+        "step_clocks": {"step_time_s": np.r_[rest_t, elapsed]},
+        "segments": [{"start": 0}],
+    }, {"start": 6, "end": 11, "segment": 1, "current_a": -5.0}
+
+
+def test_a_sparsely_logged_rest_gives_its_last_sample_as_the_baseline():
+    """LG HG2 at 45 C logs its rests once a minute: six samples in 240 s. An earlier version wanted 11 rest
+    samples and refused the pulse; the baseline is the last 2 s of the rest, or its last sample when it has none."""
+
+    signal, pulse = _sparse_rest_signal(60.0)
+    measured, reason = pulse_checkpoint(signal, pulse, rest_current_threshold_a=0.001, plateau_tolerance=0.05)
+    assert reason is None
+    assert measured["baseline_rule"] == "last_rest_sample" and measured["baseline_samples"] == 1
+    assert measured["baseline_v"] == pytest.approx(3.80)
+    assert measured["baseline_gap_s"] == pytest.approx(30.0)
+    assert measured["value_ohm"] == pytest.approx((3.54 - 3.80) / -5.0)
+
+
+def test_the_baseline_window_is_time_not_a_count_of_samples():
+    """At 0.1 s logging 2 s hold 20 samples; at 1 s, 2 or 3."""
+
+    rest_t = np.arange(0, 30, 0.1)
+    elapsed = np.arange(1, 6) * 0.05
+    signal = {
+        "t": np.r_[rest_t, rest_t[-1] + elapsed], "i": np.r_[np.zeros(rest_t.size), np.full(5, -5.0)],
+        "v": np.r_[np.full(rest_t.size, 3.8), [3.55, 3.54, 3.535, 3.53, 3.525]],
+        "step_clocks": {"step_time_s": np.r_[rest_t, elapsed]}, "segments": [{"start": 0}],
+    }
+    pulse = {"start": rest_t.size, "end": rest_t.size + 5, "segment": 1, "current_a": -5.0}
+    measured, _ = pulse_checkpoint(signal, pulse, rest_current_threshold_a=0.001, plateau_tolerance=0.05)
+    assert measured["baseline_rule"] == "rest_window" and 20 <= measured["baseline_samples"] <= 21
+    assert measured["baseline_test_times_s"][-1] - measured["baseline_test_times_s"][0] <= 2.0 + 1e-9

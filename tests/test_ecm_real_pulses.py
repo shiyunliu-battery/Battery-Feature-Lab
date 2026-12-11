@@ -59,7 +59,13 @@ def test_r0_is_the_measured_step_less_the_branch_charge_and_does_not_depend_on_c
         attrs, metrics = record["attributes"], record["metrics"]
         sample = attrs["r0_anchor_sample"]
         row = int(np.flatnonzero(times == sample["sample_test_times_s"][0])[0])
-        rest = slice(row - 11, row)  # the last 11 rest samples, as in the 0.1 s method
+        # the rest baseline: the rest samples in the last 2 s before the step began (or the rest's last sample)
+        onset = sample["onset_time_s"]
+        k = row - 1
+        while k > 0 and amps[k - 1] == 0.0 and times[k - 1] >= onset - 2.0:
+            k -= 1
+        rest = slice(k, row)
+        assert sample["baseline_samples"] == row - k and sample["baseline_rule"] == "rest_window"
         step = (volts[row] - volts[rest].mean()) / (amps[row] - amps[rest].mean())
         assert sample["uncorrected_ohm"] == pytest.approx(step, rel=1e-9)
         tau, branch = metrics["tau1"]["value"], metrics["r1"]["value"]

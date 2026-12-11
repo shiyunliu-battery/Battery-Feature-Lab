@@ -1069,6 +1069,10 @@ def _record(
     attributes["provided"] = provided
     attributes["not_provided_reasons"] = sorted(set(reasons))
     quality_flags = set(reasons)
+    anchors = [checkpoint] + ([data["checkpoint"]] if data is not None else [])
+    if any(a is not None and a.get("baseline_rule") == "last_rest_sample" for a in anchors):
+        # no rest sample within the baseline window: the rest's last sample, however long before the step
+        quality_flags.add("rest_baseline_last_sample_only")
     if any(p.get("termination") == "unknown" for p in pulses):
         quality_flags.add("pulse_termination_unverified")
     if soc_info is not None:

@@ -85,8 +85,12 @@ that is not the main one, its `fallback_reason`.
 
 - `r_dc_0_1s` is calculated following Naylor Marlow, Chen and Wu (2024), [Degradation in parallel-connected
   lithium-ion battery packs under thermal gradients](https://doi.org/10.1038/s44172-023-00153-5), using
-  [`Calculate_HPPC_Resistance_Corr.m`](https://doi.org/10.5281/zenodo.10207731). The means of the last 11
-  pre-pulse samples give the rest baseline. Voltage and current are linearly interpolated at 0.1 s
+  [`Calculate_HPPC_Resistance_Corr.m`](https://doi.org/10.5281/zenodo.10207731). The rest baseline is the mean
+  of the rest samples in the last 2 s before the step began; a rest with no sample there (sparse logging) gives
+  its last sample, and the record flags `rest_baseline_last_sample_only`. The script averages the last 11 rest
+  samples (`rest.V(end-10:end)`), which span about 1-2 s at the 0.1-0.2 s rest logging of its own data
+  (`1S2P_Deg_1106_HPPC_000_Cyc`); BFL keeps that time, not the count. The record gives the number of baseline
+  samples, the rule (`rest_window` or `last_rest_sample`) and the gap from the last of them to the step. Voltage and current are linearly interpolated at 0.1 s
   (an exact sample can be used directly), then the voltage change is divided by the current change.
   The samples must be on the current plateau and at most 0.2 s apart. The step clock must agree with
   elapsed test time, or the rest and pulse must share the timestamp at the edge. The record gives
