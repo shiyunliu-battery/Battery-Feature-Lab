@@ -687,26 +687,26 @@ def _rest_end_voltage(signal: dict[str, Any], seg: dict[str, Any]) -> float | No
 
     v = signal["v"][seg["start"] : seg["end"]]
     v = v[np.isfinite(v)]
-    return float(v[-1]) if v.size >= 3 else None
+    return float(v[-1]) if v.size else None   # a rest logged once is still a rest: its last sample
 
 
-def _branch_curve(curves: dict[str, tuple[np.ndarray, np.ndarray]]) -> dict[str, Any]:
-    """Charge and discharge branches on one state-of-charge grid: their mean where both exist, else the
-    one branch, named. Branches are never interleaved point by point."""
+def _measured_samples(s: np.ndarray, v: np.ndarray, step: float = 0.01) -> list[dict[str, Any]]:
+    """Measured samples of a low-rate run: its first and last sample and the first sample at or past each
+    ``step`` of state of charge between them. Nothing is interpolated: every point is a recorded sample."""
 
-    grid = np.linspace(0.02, 0.98, 49)
-    values = {}
-    for name, (s, v) in curves.items():
-        order = np.argsort(s)
-        values[name] = np.interp(grid, s[order], v[order], left=np.nan, right=np.nan)
-    if len(values) == 2:
-        merged = np.nanmean(np.vstack(list(values.values())), axis=0)
-        branch = "mean of the charge and the discharge curve"
-    else:
-        name, merged = next(iter(values.items()))
-        branch = f"{name} curve only (charge and discharge not averaged)"
-    points = [{"soc": float(s), "voltage_v": float(v)} for s, v in zip(grid, merged) if np.isfinite(v)]
-    return {"kind": "curve", "branch": branch, "points": points}
+    keep = np.isfinite(s) & np.isfinite(v)
+    s, v = s[keep], v[keep]
+    if s.size < 2:
+        return []
+    picks = [0]
+    last = s[0]
+    for k in range(1, s.size - 1):
+        if abs(s[k] - last) >= step:
+            picks.append(k)
+            last = s[k]
+    picks.append(s.size - 1)
+    out = [{"soc": float(s[k]), "voltage_v": float(v[k])} for k in picks]
+    return sorted(out, key=lambda p: p["soc"])
 
 
 def ocv_sources(
@@ -717,31 +717,36 @@ def ocv_sources(
     low_rate_runs: list[dict[str, Any]],
     config: AnalysisConfig,
 ) -> dict[str, dict[str, Any]]:
-    """Each open-circuit-voltage source the file holds, as its own table (never merged).
-    ``gitt_tables`` holds each titration's direction and its ``gitt_points``."""
+    """Each open-circuit-voltage source the file holds, as its own table (never merged), with its charge and
+    discharge branches kept apart. Every point is measured: a GITT rest end, a recorded low-rate sample or a
+    pulse-test rest end. Nothing is interpolated or averaged. ``gitt_tables`` holds each titration's direction
+    and its ``gitt_points``; the first titration of each direction is that branch.
+
+    ``{name: {"kind": ..., "branches": {"charge" | "discharge" | None: [points]}}}``; ``None`` is a branch that
+    is not stated (pulse-test rests, which follow pulses of both directions)."""
 
     segs = signal["segments"]
     sources: dict[str, dict[str, Any]] = {}
-    # GITT and low rate: the first run of each direction is a branch; both branches are averaged.
-    curves: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    branches: dict[str, list[dict[str, Any]]] = {}
     for direction, points in gitt_tables:
         known = [p for p in points if p["soc"] is not None]
-        if len(known) >= 3:
-            soc_v = np.array([(p["soc"], p["voltage_v"]) for p in known])
-            curves.setdefault(direction, (soc_v[:, 0], soc_v[:, 1]))
-    if curves:
-        sources["gitt"] = _branch_curve(curves)
-    curves = {}
+        if known and direction not in branches:
+            branches[direction] = sorted(
+                ({"soc": float(p["soc"]), "voltage_v": float(p["voltage_v"])} for p in known), key=lambda p: p["soc"])
+    if branches:
+        sources["gitt"] = {"kind": "points", "branches": branches}
+    branches = {}
     for run in low_rate_runs:
-        s = soc[run["start"] : run["end"]]
-        v = signal["v"][run["start"] : run["end"]]
-        keep = np.isfinite(s) & np.isfinite(v)
-        if keep.sum() >= 20:
-            curves.setdefault(run["phase"], (s[keep], v[keep]))
-    if curves:
+        if run["phase"] in branches:
+            continue
+        points = _measured_samples(soc[run["start"] : run["end"]], signal["v"][run["start"] : run["end"]])
+        if points:
+            branches[run["phase"]] = points
+    if branches:
         sources["low_rate"] = {
-            **_branch_curve(curves),
+            "kind": "samples", "branches": branches,
             "c_rates": [float(r["c_rate"]) for r in low_rate_runs],
+            "selection": "the run's first and last sample and the first sample past each 1 % of SOC; not interpolated",
         }
     # Pulse tests: the rest voltage before the pulses that follow the longest rests of each block.
     points = []
@@ -758,10 +763,7 @@ def ocv_sources(
         unique: dict[int, dict[str, Any]] = {}
         for p in points:  # one point per 1 % of SOC: the first (pulses of one set share the rest)
             unique.setdefault(round(p["soc"] * 100), p)
-        sources["pulse_rest"] = {
-            "kind": "points",
-            "points": sorted(unique.values(), key=lambda p: p["soc"]),
-        }
+        sources["pulse_rest"] = {"kind": "points", "branches": {None: sorted(unique.values(), key=lambda p: p["soc"])}}
     return sources
 
 
@@ -777,13 +779,27 @@ def choose_ocv(sources: dict[str, dict[str, Any]], preferred: str | None = None)
     return None
 
 
-def ocv_slope_v_per_soc(source: dict[str, Any] | None, soc: float, half_width: float = 0.1) -> float | None:
-    """Local slope dOCV/dSOC (V per unit SOC) from the chosen table, by a least-squares line over
-    the points within ``half_width`` of ``soc`` (at least three points)."""
+def branch_points(source: dict[str, Any] | None, direction: str | None) -> list[dict[str, Any]] | None:
+    """The points of a source's branch for a pulse of ``direction``: its own branch, else a branch that is not
+    stated. The other direction's branch is never used in its place."""
 
-    if not source or not np.isfinite(soc):
+    if not source:
         return None
-    pts = source["points"]
+    branches = source["branches"]
+    if direction in branches:
+        return branches[direction]
+    return branches.get(None)
+
+
+def ocv_slope_v_per_soc(
+    source: dict[str, Any] | None, soc: float, half_width: float = 0.1, direction: str | None = None
+) -> float | None:
+    """Local slope dOCV/dSOC (V per unit SOC) from the branch of the chosen source for ``direction``, by a
+    least-squares line over the points within ``half_width`` of ``soc`` (at least three points)."""
+
+    pts = branch_points(source, direction)
+    if not pts or not np.isfinite(soc):
+        return None
     s = np.array([p["soc"] for p in pts])
     v = np.array([p["voltage_v"] for p in pts])
     near = np.abs(s - soc) <= half_width

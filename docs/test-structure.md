@@ -69,9 +69,19 @@ discharge capacity.
 
 ## Open-circuit voltage
 
-Sources are kept apart: `gitt` and `low_rate` (each the mean of its charge and discharge branches where both
-exist, else the one branch; the first titration or run of each direction is its branch) and `pulse_rest` (the
-last sample of the rests before the pulses). The first present of that order is used for the slope and the fits; `--ocv-source` overrides it. Each is a `response.ocv_source` record.
+Sources are kept apart, and so are the charge and discharge branches of each: nothing is averaged and nothing is
+interpolated. Every point is a measured value:
+
+- `gitt`: the last sample of each rest of a titration (a titration of 10 steps gives its 11 rest ends, no more);
+  the first titration of each direction is that branch.
+- `low_rate`: recorded samples of the first low-rate run of each direction, the run's first and last sample and the
+  first sample past each 1 % of SOC (a selection of samples, not a resampled curve).
+- `pulse_rest`: the last sample of the rests before the pulses, one per 1 % of SOC; its branch is not stated.
+
+Each branch is its own `response.ocv_source` record (`response.ocv_source:gitt:charge`, ...), with `interpolated:
+false`. The first source present of that order is used for the slope and the fits (`--ocv-source` overrides it), and
+a pulse takes the branch of its own direction, or a branch that is not stated; a charge pulse never takes a discharge
+branch, so where only the other branch exists it gets no slope.
 
 ## Equivalent circuit parameters
 

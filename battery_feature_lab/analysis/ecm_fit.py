@@ -125,7 +125,7 @@ def _unit_window(signal: dict[str, Any], unit: dict[str, Any], post_cap_s: float
     tw, iw, vw = tw[ok], iw[ok], vw[ok]
     keep = np.r_[True, np.diff(tw) > 0]  # strictly increasing time (duplicate step-boundary samples)
     tw, iw, vw = tw[keep], iw[keep], vw[keep]
-    if tw.size < 10:
+    if tw.size < 6:   # one sample more than the most parameters fitted here (R0, R1, C1, R2, C2)
         return None
     # Samples taken while the current changes between its rest and plateau values mix two states.
     plateau = max(abs(p["current_a"]) for p in unit["pulses"])
@@ -134,7 +134,7 @@ def _unit_window(signal: dict[str, Any], unit: dict[str, Any], post_cap_s: float
     )
     transition[0] = False
     tw, iw, vw = tw[~transition], iw[~transition], vw[~transition]
-    if tw.size < 10:
+    if tw.size < 6:
         return None
     edges = np.flatnonzero(np.abs(np.diff(iw)) > 0.05 * plateau) + 1
     selected = _thin_indices(tw.size, edges)
@@ -234,7 +234,10 @@ def closed_form_inputs(
     idx, s = idx[ok], s[ok]
     keep = np.r_[True, np.diff(s) > 0] if s.size else np.array([], dtype=bool)
     idx, s = idx[keep], s[keep]
-    if s.size < 10:
+    # The relaxation must hold more samples than the first-order circuit has parameters (v_inf, b1, tau1); its
+    # length against the time constants is checked after the fit (ecm_min_window_to_tau_ratio). A count larger
+    # than that minimum would refuse sparsely logged files for their logging rate, not for their data.
+    if s.size < 4:
         return None, "too_few_finite_samples_in_the_window"
     y = v[idx]
     if s.size > MAX_RELAXATION_POINTS:  # keep the fast start whole, thin the tail evenly
@@ -336,6 +339,8 @@ def fit_closed_form(
     tau_bounds = (max(2.0 * data["dt_relax_s"], 1e-3), 5.0 * t_obs)
     if tau_bounds[0] >= tau_bounds[1]:
         return {"n_rc": n_rc, "failed": True, "errors": ["window_too_short_for_any_time_constant"]}
+    if s.size < 2 * n_rc + 2:   # 1 + 2 n_rc parameters, and one sample more than parameters
+        return {"n_rc": n_rc, "failed": True, "errors": ["fewer_relaxation_samples_than_parameters_plus_one"]}
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -735,7 +740,8 @@ def analyze_ecm(
             "role": "ecm_fit_unit",
         }
         soc_start = float(soc[first["start"]]) if np.isfinite(soc[first["start"]]) else None
-        slope = ocv_slope(source, soc_start) if (source and soc_start is not None) else None
+        # the OCV slope of the branch of the pulse's own direction (or a branch that is not stated), never the other
+        slope = ocv_slope(source, soc_start, direction=first["direction"]) if (source and soc_start is not None) else None
         rest_before = float(segs[first["segment"] - 1]["duration_s"])
         pulses = [
             {

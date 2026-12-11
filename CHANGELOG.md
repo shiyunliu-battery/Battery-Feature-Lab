@@ -12,6 +12,14 @@
   rest logging; at other rates the same count meant another time (90 s at 10 s logging) or refused a rest logged
   sparsely (LG HG2 at 45 °C: 6 samples in 240 s), which then went to PyBOP. A rest with no sample in the window
   gives its last sample, flagged `rest_baseline_last_sample_only`. `too_few_rest_samples_for_dcir_baseline` is gone.
+- Open-circuit voltage: charge and discharge branches are kept apart (one `response.ocv_source` record per branch)
+  and never averaged; GITT and low-rate sources hold measured points only, no longer a 49-point curve interpolated
+  over 2-98 % SOC. A pulse takes the OCV slope of its own direction's branch, or of a branch that is not stated.
+- Minimum sample counts that refused sparsely logged files are relaxed to what the computation needs: a relaxation
+  window of 4 samples for the closed form (was 10; each order still needs one sample more than its parameters),
+  6 for the PyBOP window (was 10), a rest end voltage from one sample (was 3), a low-rate branch from 2 samples
+  (was 20), `pulse_min_samples` 2 (was 3) and `relaxation_end_window_min_samples` 2 (was 3). Their time coverage is
+  checked in seconds as before. Analysis policy `bfl.analysis-policy/0.6`.
 
 ## 0.12.0 — 2026-12-09
 

@@ -169,16 +169,25 @@ def test_equal_steps_separated_by_charging_are_not_one_titration():
     assert ts.find_gitt(signal, basis["reference_capacity_ah"], CONFIG) == []
 
 
-def test_low_rate_runs_are_found_and_both_branches_are_averaged():
+def test_low_rate_runs_keep_both_branches_apart_as_measured_samples():
     frame = syn.low_rate_file()
     signal, runs, _, basis = structure(frame)
     low = ts.find_low_rate_runs(runs, basis["reference_capacity_ah"], CONFIG)
     assert {r["phase"] for r in low} == {"charge", "discharge"}
     sources = ts.ocv_sources(signal, basis["soc"], [], [], low, CONFIG)
     assert set(sources) == {"low_rate"}
-    assert "mean of the charge and the discharge" in sources["low_rate"]["branch"]
-    slope = ts.ocv_slope_v_per_soc(sources["low_rate"], 0.5)
-    assert slope == pytest.approx(syn.TRUTH["ocv_slope"], rel=0.05)
+    branches = sources["low_rate"]["branches"]
+    assert set(branches) == {"charge", "discharge"}   # never averaged
+    soc, volts = basis["soc"], signal["v"]
+    for phase, points in branches.items():
+        run = next(r for r in low if r["phase"] == phase)
+        recorded = set(zip(soc[run["start"]:run["end"]].round(12), volts[run["start"]:run["end"]].round(12)))
+        assert all((round(p["soc"], 12), round(p["voltage_v"], 12)) in recorded for p in points)   # measured samples
+        assert points[0]["soc"] == pytest.approx(min(soc[run["start"]:run["end"]]))
+        assert points[-1]["soc"] == pytest.approx(max(soc[run["start"]:run["end"]]))
+    for direction in ("charge", "discharge"):
+        slope = ts.ocv_slope_v_per_soc(sources["low_rate"], 0.5, direction=direction)
+        assert slope == pytest.approx(syn.TRUTH["ocv_slope"], rel=0.05)
 
 
 def test_ocv_sources_stay_separate_and_the_one_present_is_used():
@@ -189,7 +198,7 @@ def test_ocv_sources_stay_separate_and_the_one_present_is_used():
     assert list(sources) == ["pulse_rest"]
     assert ts.choose_ocv(sources) == "pulse_rest"
     assert ts.choose_ocv(sources, "gitt") == "pulse_rest"  # not present: the one present is used
-    both = {**sources, "gitt": sources["pulse_rest"], "low_rate": sources["pulse_rest"]}
+    both = {**sources, "gitt": sources["pulse_rest"], "low_rate": sources["pulse_rest"]}   # choice by name only
     assert ts.choose_ocv(both) == "gitt"
     assert ts.choose_ocv(both, "low_rate") == "low_rate"
     assert ts.ocv_slope_v_per_soc(sources["pulse_rest"], 0.9) == pytest.approx(1.2, rel=1e-3)
