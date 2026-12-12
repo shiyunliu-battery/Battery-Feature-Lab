@@ -20,6 +20,7 @@ CORE_TYPES = {
     "operation.low_rate_run",
     "response.ocv_source",
     "response.ecm_summary",
+    "response.relaxation_peel_summary",
     "response.relaxation_signature",
     "response.cycle_summary",
     "response.reported_cycle_capacity",

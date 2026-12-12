@@ -63,7 +63,7 @@ six-file write contract.
 | `temperature_column` | `str | None` | Exact provider-output column selected as analysis temperature. Does not alter normalized data. |
 | `voltage_limits_v` | `tuple[float, float] | None` | The cell's lower and upper cutoff voltages; the state-of-charge basis checks run ends against them. |
 | `ecm_fit` | `str` | `auto` (default: fixed 0.1 s DC resistance and relaxation fit, PyBOP if that fit cannot run or converge), `closed_form`, `pybop` or `off`. See `docs/test-structure.md`. |
-| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.5` defaults. |
+| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.7` defaults. |
 
 Non-finite numbers, invalid ranges, empty channel names, unknown adapters, and unknown policy keys fail
 before analysis. Effective configuration is stored in `analysis_evidence.json` and contributes to the

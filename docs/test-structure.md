@@ -121,6 +121,16 @@ that is not the main one, its `fallback_reason`.
   and `C_k = tau_k / R_k`. The linear terms are solved exactly on a grid of time constants and the result is refined by
   least squares; the standard errors come from the covariance of that fit. The open-circuit voltage is constant in the
   rest, so no OCV slope and no capacity are needed.
+- A rest that the cycler logged as several programme steps is one rest: the relaxation window (up to 600 s) and the
+  rest-before check span every piece (`rest_after_s`, `rest_after_pieces`, `rest_before_s`).
+- A branch must have been charged by the pulse to at least 5 % of its steady-state voltage, `1 - exp(-T / tau_k)`
+  (`ecm_min_branch_excitation`; recorded as `branch_excitation`): below it the resistance is the fitted amplitude
+  multiplied by twenty or more. A 10 s or 18 s pulse cannot identify a branch of several hundred seconds.
+- Where the pulse follows a rest of at least 30 min (`ecm_ocv_anchor_min_rest_s`) after a step of its own
+  direction, `ocv_anchor` gives the OCV the relaxation tends to from measured values (rest-end voltage plus the OCV
+  slope of the pulse's branch times the charge of the pulse), and a provided order reports
+  `unresolved_overpotential_mv` and `r_unresolved_min`, a lower bound on the resistance of processes slower than the
+  window. See [relaxation-peel.md](relaxation-peel.md).
 - The parameters must also reproduce the pulse they were read from: at the last sample on the plateau, the measured
   voltage less the relaxed voltage must equal `I R0 + sum_k I R_k (1 - exp(-t / tau_k))` within 10 %
   (`ecm_pulse_end_error_max`; recorded as `pulse_end_error_fraction`, `pulse_end_error_mv`, `pulse_end_observed_mv`).
@@ -150,6 +160,17 @@ units fitted and orders provided, the units by method and the fallback reasons.
 A parameter is the pulse's effective value for the window fitted. A first-order fit of data that need two time
 constants returns effective values, and over a window of about 50 s it cannot be told apart from a true first-order
 cell. These are not physical electrode parameters. All thresholds are provisional and await domain review.
+
+## Long relaxations: the two-window peel
+
+Every constant-current step followed by a rest of at least 1200 s (`relaxation_peel_min_rest_s`) gets a
+`response.relaxation_peel` record, and the file a `response.relaxation_peel_summary`: the OCV (last rest sample), a
+slow branch from the late window (240-600 s) and a fast branch from the early window (0-12 s) of the relaxation, and R0
+at turn-off, following Hentunen, Lehmuspelto and Suomela (2014). Each branch's resistance divides its amplitude by the
+measured current before the turn-off, weighted by what is left of its charge (the paper's eq. 22 for a single step from
+rest), so the pulses before an HPPC SOC step are counted. This reads the SOC steps of HPPC tests, GITT steps and tests
+built like the paper's; the HPPC pulses themselves stay with the closed form. Method, checks, the pulse protocols of
+Battery Data Commons and results on real data: [relaxation-peel.md](relaxation-peel.md).
 
 ## Using it
 

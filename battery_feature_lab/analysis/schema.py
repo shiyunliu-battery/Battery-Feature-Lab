@@ -13,7 +13,7 @@ SCHEMA_VERSION = "bfl.analysis/0.1"
 SUMMARY_SCHEMA_VERSION = "bfl.summary/0.1"
 METADATA_SCHEMA_VERSION = "bfl.metadata/0.1"
 VALIDATION_SCHEMA_VERSION = "bfl.validation/0.1"
-ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.6"
+ANALYSIS_POLICY_VERSION = "bfl.analysis-policy/0.7"
 ECM_FIT_MODES = ("auto", "closed_form", "pybop", "off")
 DEFAULT_RELAXATION_CHECKPOINTS_S = (10.0, 30.0, 60.0, 300.0, 600.0, 1800.0)
 
@@ -109,6 +109,25 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "ecm_min_branch_to_noise_ratio": 3.0,
     "ecm_second_order_rmse_gain_min": 0.15,
     "ecm_relative_rmse_max": 0.1,
+    # A branch is provided only where the pulse charged it to at least this fraction of its steady-state voltage,
+    # 1 - exp(-T / tau): its resistance is the fitted amplitude divided by this fraction.
+    "ecm_min_branch_excitation": 0.05,
+    # The OCV anchor of a pulse needs a rest of at least this long before it (Hentunen et al. 2014 rest 30 min).
+    "ecm_ocv_anchor_min_rest_s": 1800.0,
+    # Two-window peel of a long rest after a constant-current step (Hentunen, Lehmuspelto and Suomela 2014):
+    # windows from the paper (0-12 s and 240-600 s), and a rest long enough that its last sample is near the OCV.
+    "relaxation_peel_min_rest_s": 1200.0,
+    "relaxation_peel_fast_window_end_s": 12.0,
+    "relaxation_peel_slow_window_start_s": 240.0,
+    "relaxation_peel_slow_window_end_s": 600.0,
+    # A window must span at least this fraction of the time constant read from it.
+    "relaxation_peel_min_window_to_tau_ratio": 0.5,
+    # R0 at turn-off needs the step's last sample within this time of the turn-off.
+    "relaxation_peel_r0_max_step_sample_age_s": 1.0,
+    # Above this share of a branch's charge from current before the step, the record is flagged.
+    "relaxation_peel_history_share_max": 0.1,
+    # The record is flagged when the rest ends moving this many times faster than the fitted branches predict.
+    "relaxation_peel_end_drift_ratio_max": 2.0,
 })
 
 
@@ -188,6 +207,8 @@ class AnalysisConfig:
             "reported_capacity_finite_coverage_min",
             "metadata_finite_coverage_warning_min",
             "metadata_quantization_unique_fraction_max",
+            "ecm_min_branch_excitation",
+            "relaxation_peel_history_share_max",
         )
         for fraction_name in unit_interval_names:
             if policy[fraction_name] > 1:
@@ -199,6 +220,18 @@ class AnalysisConfig:
                 "analysis_policy profile_current_ratio_min must be less than "
                 "profile_current_ratio_max"
             )
+        if not (
+            policy["relaxation_peel_fast_window_end_s"]
+            < policy["relaxation_peel_slow_window_start_s"]
+            < policy["relaxation_peel_slow_window_end_s"]
+            <= policy["relaxation_peel_min_rest_s"]
+        ):
+            raise ValueError(
+                "analysis_policy relaxation_peel windows must be ordered: fast_window_end_s < "
+                "slow_window_start_s < slow_window_end_s <= min_rest_s"
+            )
+        if policy["relaxation_peel_end_drift_ratio_max"] <= 1:
+            raise ValueError("analysis_policy relaxation_peel_end_drift_ratio_max must be greater than one")
         if policy["profile_grid_points"] < 3:
             raise ValueError("analysis_policy profile_grid_points must be at least three")
         if policy["curve_max_points"] < 2:

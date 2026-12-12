@@ -20,6 +20,24 @@
   6 for the PyBOP window (was 10), a rest end voltage from one sample (was 3), a low-rate branch from 2 samples
   (was 20), `pulse_min_samples` 2 (was 3) and `relaxation_end_window_min_samples` 2 (was 3). Their time coverage is
   checked in seconds as before. Analysis policy `bfl.analysis-policy/0.6`.
+- Equivalent-circuit fits, rests: a rest that the cycler logged as several programme steps is one rest before and after
+  the pulse. LG HG2 HPPC files end the rest after a charge pulse with a 5 s step, and the Arbin sodium-ion files split
+  it into 16 s and 119 s; the relaxation window took only the first piece. Records give `rest_after_s` and
+  `rest_after_pieces`. On the sodium-ion file, 44 fewer charge pulses keep a first order: over the whole 135 s rest their
+  relaxation needs a branch slower than a third of the 15 s rest before them, which the 15 s window had hidden.
+- Equivalent-circuit fits, excitation: a branch the pulse charged to less than 5 % of its steady-state voltage,
+  `1 - exp(-T / tau)`, is not determined (`branchK:branch_excitation_below_min`; `ecm_min_branch_excitation`), and
+  every closed-form record gives `branch_excitation`.
+- Equivalent-circuit fits, OCV anchor: where a pulse follows a rest of at least 30 min after a step of its own
+  direction (`ecm_ocv_anchor_min_rest_s`), `ocv_anchor` gives the OCV its relaxation tends to from measured values, and a
+  provided closed-form order gives `unresolved_overpotential_mv` and the metric `r_unresolved_min`, a lower bound on the
+  resistance of processes slower than the window (flag `relaxation_incomplete_in_window`).
+- New `response.relaxation_peel` and `response.relaxation_peel_summary` records: the two-window peel of Hentunen,
+  Lehmuspelto and Suomela (2014) for every constant-current step followed by a rest of at least 1200 s (HPPC SOC steps,
+  GITT): OCV, a fast and a slow branch and R0, with the branch excitation integrated over the measured current before the
+  turn-off (eq. 22 for a single step from rest). Not written with `--ecm-fit off`. New policy keys
+  `relaxation_peel_*`; analysis policy `bfl.analysis-policy/0.7`. See `docs/relaxation-peel.md`.
+- Lint: two findings that failed CI's ruff step on this branch are fixed.
 
 ## 0.12.0 — 2026-12-09
 

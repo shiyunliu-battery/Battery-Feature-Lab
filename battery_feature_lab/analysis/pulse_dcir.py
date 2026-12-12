@@ -95,7 +95,7 @@ def _anchor(signal, edge, target_s, rows, voltage_v, current_a, threshold) -> tu
         "onset_time_s": edge["onset_time_s"],
         "sample_times_s": edge["elapsed"][rows - edge["start"]].tolist(),
         "sample_test_times_s": signal["t"][rows].tolist(),
-        "baseline_samples": int(len(edge["baseline"])),
+        "baseline_samples": len(edge["baseline"]),
         "baseline_rule": edge["baseline_rule"],
         "baseline_window_s": edge["baseline_window_s"],
         "baseline_test_times_s": signal["t"][edge["baseline"]][[0, -1]].tolist(),

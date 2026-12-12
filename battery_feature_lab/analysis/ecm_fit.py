@@ -36,8 +36,19 @@ Policy (all in ``DEFAULT_ANALYSIS_POLICY``, all awaiting domain review):
 * for the closed form, the circuit must also reproduce the pulse it was read from: the voltage at the end
   of the pulse, within a set fraction of its overpotential. This checks consistency at that point;
   polarization outside the sampled bandwidth can be absorbed by effective R0.
+* for the closed form, the pulse must charge each branch to at least a set fraction of its steady-state voltage,
+  ``1 - exp(-T / tau_k)`` (``ecm_min_branch_excitation``): below it the branch is an extrapolation by ``1 / (1 -
+  exp(-T / tau_k))`` from what the pulse put in;
 * an order is provided only if all of its parameters are determined, the fit is good, and (for the
   second order) the residual is lower than the first order's by a set fraction.
+
+A rest that the cycler logged as several programme steps is one rest, before and after the pulse
+(``joined_rest``). Where a long rest of the pulse's own direction comes before the pulse, the OCV the relaxation
+tends to is known from measured values (``ocv_anchor``), and a provided closed-form order reports the overpotential
+that its relaxed voltage leaves unexplained and the resistance it bounds from below (``r_unresolved_min``).
+
+Long rests after constant-current steps (the SOC steps of an HPPC test, GITT) are read by the two-window peel of
+``relaxation_peel``, not here.
 """
 
 from __future__ import annotations
@@ -54,9 +65,32 @@ from battery_feature_lab.analysis.pulse_dcir import (
     pulse_checkpoint,
     step_clock,
 )
+from battery_feature_lab.analysis.response import _end_drift
 from battery_feature_lab.analysis.schema import AnalysisConfig, make_record, metric
+from battery_feature_lab.analysis.test_structure import ACTIVE, rest_span
 
 R_RANGE = (0.01, 3.0)  # bounds of each resistance, as multiples of the total resistance of the unit
+
+
+def joined_rest(segs: list[dict[str, Any]], index: int, step: int) -> dict[str, Any] | None:
+    """The rest before (``step`` -1) or after (``step`` 1) segment ``index``, with the pieces of a rest that the cycler
+    logged as several programme steps joined into one (``rest_span``): LG HG2 HPPC files end the rest after a charge
+    pulse with a 5 s step, and the Arbin sodium-ion pulse files split the rest after a charge pulse into 16 s and 119 s.
+    ``segment`` is the piece next to ``index`` (its step clock locates the turn-off)."""
+
+    span = rest_span(segs, index, step)
+    if span is None:
+        return None
+    first, last = span
+    return {
+        "segment": index + step,
+        "first_segment": first,
+        "last_segment": last,
+        "start": segs[first]["start"],
+        "end": segs[last]["end"],
+        "duration_s": float(sum(s["duration_s"] for s in segs[first : last + 1])),
+        "pieces": last - first + 1,
+    }
 
 
 def pybop_available() -> tuple[bool, str | None]:
@@ -116,7 +150,7 @@ def _unit_window(signal: dict[str, Any], unit: dict[str, Any], post_cap_s: float
     first, last = unit["pulses"][0], unit["pulses"][-1]
     start = first["start"] - 1  # the last sample of the rest before: current is (near) zero
     t, i, v = signal["t"], signal["i"], signal["v"]
-    after = segs[last["segment"] + 1]
+    after = joined_rest(segs, last["segment"], 1) or segs[last["segment"] + 1]
     t_end_limit = t[last["end"] - 1] + min(after["duration_s"], post_cap_s)
     end = int(np.searchsorted(t, t_end_limit, side="right"))
     end = min(end, after["end"])
@@ -220,8 +254,12 @@ def closed_form_inputs(
     steps = np.diff(t[start:end])
     steps = steps[np.isfinite(steps) & (steps > 0)]
     dt_pulse = float(np.median(steps)) if steps.size else float(signal["dt_median_s"])
-    after = segs[pulse["segment"] + 1]
-    off_clock = step_clock(signal, end, after["end"])
+    # The turn-off is located by the step clock of the rest piece next to the pulse; the relaxation runs on over
+    # every piece of the rest (a rest the cycler split into several steps is one rest).
+    after = joined_rest(segs, pulse["segment"], 1)
+    if after is None:
+        return None, "no_rest_around_the_pulse"
+    off_clock = step_clock(signal, end, segs[after["segment"]]["end"])
     t_off = off_clock[2] if off_clock is not None else float(t[start] + pulse["duration_s"])
     duration = t_off - checkpoint["onset_time_s"]
     if duration <= checkpoint["target_s"]:
@@ -259,6 +297,8 @@ def closed_form_inputs(
         "s": s,
         "y": y,
         "dt_relax_s": float(np.median(np.diff(s[:50]))),
+        "rest_after_s": after["duration_s"],
+        "rest_after_pieces": after["pieces"],
     }, None
 
 
@@ -360,11 +400,13 @@ def fit_closed_form(
     ratio_window = config.policy("ecm_min_window_to_tau_ratio")
     ratio_noise = config.policy("ecm_min_branch_to_noise_ratio")
     max_se = config.policy("ecm_closed_form_max_relative_se")
+    min_excitation = config.policy("ecm_min_branch_excitation")
     rmse = fit["rmse_v"]
     status: dict[str, str] = {}
     reasons: dict[str, list[str]] = {}
     parameters: list[tuple[float, float]] = []
     relative_se: dict[str, float | None] = {}
+    excitation: dict[str, float | None] = {}
 
     def worsen(name: str, state: str, why: str) -> None:
         if status[name] == "determined" or (state == "at_bound" and status[name] != "at_bound"):
@@ -379,8 +421,15 @@ def fit_closed_form(
         g = 1.0 - np.exp(-duration / tau)
         resistance = b / (plateau * g) if g > 0 else float("nan")
         parameters.append((resistance, tau))
+        excitation[name] = float(g) if np.isfinite(g) else None
         if not np.isfinite(resistance) or resistance <= 0:
             worsen(name, "not_determined", "non_physical_sign")
+        # The pulse charges the branch to g of its steady-state voltage I R; R = b / (I g) scales any error in b
+        # by 1 / g. A 10 s pulse charges a 570 s branch (Hentunen et al. 2014) to 1.7 %: a 0.5 mV error in b is then a
+        # 3 mOhm error in R at 9 A. The relative standard error covers noise in this window, not a bias in b (an OCV
+        # that is still moving, a current-dependent branch), so the excitation has its own floor.
+        if not g >= min_excitation:
+            worsen(name, "not_determined", "branch_excitation_below_min")
         if _near_bound(tau, tau_bounds, margin):
             worsen(name, "at_bound", "at_parameter_bound")
         # Relative standard errors by the delta method from the covariance of the fit.
@@ -454,7 +503,69 @@ def fit_closed_form(
         "status": status,
         "reasons": reasons,
         "relative_se": relative_se,
+        "excitation": excitation,
+        "v_inf": float(x[0]),
         "window_s": t_obs,
+    }
+
+
+def ocv_anchor(
+    signal: dict[str, Any],
+    pulse: dict[str, Any],
+    rest_before: dict[str, Any] | None,
+    checkpoint: dict[str, Any],
+    slope: float | None,
+    capacity_ah: float | None,
+    config: AnalysisConfig,
+) -> dict[str, Any]:
+    """The open-circuit voltage the relaxation after ``pulse`` tends to, from measured values only.
+
+    The voltage at the end of a long rest before the pulse (the R0 baseline) is the OCV there, as Hentunen et al.
+    (2014) take the end of a 30 min rest. The pulse moves the SOC by ``dq / capacity``; along the OCV branch of the
+    pulse's direction that shifts the OCV by ``slope * dq / capacity``. The capacity cancels: the slope is per unit SOC
+    on the same basis, so the shift is ``dOCV/dq * dq`` and a capacity that is not measured is no obstacle. The rest
+    must follow a step of the pulse's own direction: after a reversal the cell sits on the other branch of the OCV
+    hysteresis, and the pulse moves it back across the gap."""
+
+    segs = signal["segments"]
+    out: dict[str, Any] = {"status": "not_computed"}
+    if rest_before is None:
+        return {**out, "reason": "no_rest_before_the_pulse"}
+    out["rest_before_s"] = rest_before["duration_s"]
+    if rest_before["duration_s"] < config.policy("ecm_ocv_anchor_min_rest_s"):
+        return {**out, "reason": "rest_before_shorter_than_anchor_minimum"}
+    previous = next(
+        (segs[k] for k in range(rest_before["first_segment"] - 1, -1, -1) if segs[k]["phase"] in ACTIVE), None
+    )
+    if previous is None:
+        return {**out, "reason": "no_step_before_the_rest"}
+    if previous["phase"] != pulse["direction"]:
+        return {**out, "reason": "direction_reversal_before_the_rest"}
+    if slope is None:
+        return {**out, "reason": "ocv_slope_unknown"}
+    if not capacity_ah:
+        return {**out, "reason": "reference_capacity_unknown"}
+    q = signal["q_signed"]
+    start, end = int(pulse["start"]), int(pulse["end"])
+    charge = float(q[end - 1] - (q[start - 1] if start > 0 else 0.0))
+    delta_soc = charge / float(capacity_ah)
+    t, v = signal["t"], signal["v"]
+    rows = np.arange(rest_before["start"], rest_before["end"])
+    keep = np.isfinite(t[rows]) & np.isfinite(v[rows])
+    drift, _, span = _end_drift(
+        t[rows][keep], v[rows][keep],
+        window_s=config.policy("relaxation_end_window_s"),
+        min_samples=int(config.policy("relaxation_end_window_min_samples")),
+    )
+    return {
+        "status": "computed",
+        "rest_before_s": rest_before["duration_s"],
+        "rest_end_v": float(checkpoint["baseline_v"]),
+        "pulse_charge_ah": charge,
+        "delta_soc": delta_soc,
+        "ocv_slope_v_per_soc": float(slope),
+        "anchor_v": float(checkpoint["baseline_v"] + slope * delta_soc),
+        "rest_end_drift_v_per_h": drift if span >= 0.5 * config.policy("relaxation_end_window_s") else None,
     }
 
 
@@ -742,7 +853,11 @@ def analyze_ecm(
         soc_start = float(soc[first["start"]]) if np.isfinite(soc[first["start"]]) else None
         # the OCV slope of the branch of the pulse's own direction (or a branch that is not stated), never the other
         slope = ocv_slope(source, soc_start, direction=first["direction"]) if (source and soc_start is not None) else None
-        rest_before = float(segs[first["segment"] - 1]["duration_s"])
+        rest_span_before = joined_rest(segs, first["segment"], -1)
+        rest_before = (
+            rest_span_before["duration_s"] if rest_span_before is not None
+            else float(segs[first["segment"] - 1]["duration_s"])
+        )
         pulses = [
             {
                 "direction": p["direction"],
@@ -823,12 +938,15 @@ def analyze_ecm(
                     )
                 continue
             span = max(float(np.max(data["y"]) - np.min(data["y"])), 1e-6)
+            anchor_info = ocv_anchor(
+                signal, first, rest_span_before, data["checkpoint"], slope, capacity, config
+            )
             for order in (1, 2):
                 records.append(
                     _record(
                         order=order, fits=fits, window=None, method=CLOSED_FORM,
                         fallback_reason=None, delta_v=span, notes=notes, versions=None,
-                        slope=slope if usable_slope else None, data=data, **common,
+                        slope=slope if usable_slope else None, data=data, anchor=anchor_info, **common,
                     )
                 )
             continue
@@ -930,6 +1048,16 @@ _CLOSED_FORM_LIMITS = [
         "It can include unresolved faster polarization."
     ),
     "Resistances and capacitances describe the pulse as measured; they are not physical electrode parameters.",
+    (
+        "A branch is not provided when the pulse charged it to less than ecm_min_branch_excitation of its "
+        "steady-state voltage (branch_excitation, 1 - exp(-T / tau)): a 10 s or 18 s pulse cannot identify a branch "
+        "of several hundred seconds, whatever the rest after it."
+    ),
+    (
+        "r_unresolved_min is a lower bound on the summed resistance of processes slower than the relaxation "
+        "window: the gap between the fitted relaxed voltage and the OCV anchor, over the pulse current. It is "
+        "given only where a long rest of the pulse's own direction precedes the pulse (ocv_anchor)."
+    ),
 ]
 _PYBOP_LIMITS = [
     (
@@ -947,6 +1075,7 @@ _CLOSED_FORM_POLICY = (
     "ecm_min_rest_to_tau_ratio", "ecm_min_window_to_tau_ratio", "ecm_min_branch_to_noise_ratio",
     "ecm_closed_form_max_relative_se", "ecm_r0_latency_to_tau_max",
     "ecm_second_order_rmse_gain_min", "ecm_relative_rmse_max",
+    "ecm_min_branch_excitation", "ecm_ocv_anchor_min_rest_s",
 )
 _PYBOP_POLICY = (
     "ecm_start_count", "ecm_start_agreement_factor",
@@ -960,10 +1089,11 @@ def _record(
     *, cell_id, unit_id, unit, order, interval, pulses, soc_start, window, fits, versions, config,
     method, fallback_reason, not_provided=None, notes=None, delta_v=None, ocv_choice=None,
     slope=None, capacity=None, rest_before=None, total_units=None, fitted_units=None,
-    soc_info=None, data=None, dcir=(None, None),
+    soc_info=None, data=None, dcir=(None, None), anchor=None,
 ):
     reasons: list[str] = list(not_provided or [])
     metrics: dict[str, dict[str, Any]] = {}
+    quality_extra: set[str] = set()
     closed_form = method == CLOSED_FORM
     attributes: dict[str, Any] = {
         "order": order,
@@ -1017,6 +1147,9 @@ def _record(
                 attributes.update(
                     {
                         "relaxation_window_s": fit["window_s"],
+                        "rest_after_s": data["rest_after_s"],
+                        "rest_after_pieces": data["rest_after_pieces"],
+                        "branch_excitation": fit["excitation"],
                         "r0_anchor": fit["r0_anchor"],
                         "r0_anchor_s": fit["r0_anchor_s"],
                         "pulse_sample_interval_s": fit["pulse_sample_interval_s"],
@@ -1063,6 +1196,8 @@ def _record(
                     metrics[f"r{k}"] = metric(rk, "Ohm")
                     metrics[f"tau{k}"] = metric(tau, "s")
                     metrics[f"c{k}"] = metric(tau / rk, "F")
+                if closed_form:
+                    _unresolved(metrics, attributes, quality_extra, fit, data, anchor, config)
             metrics["rmse"] = metric(fit["rmse_v"] * 1e3, "mV")
             metrics["relative_rmse"] = metric(fit["rmse_v"] / delta_v, "1")
     if not provided:
@@ -1072,9 +1207,15 @@ def _record(
                     None, units_of.get(name.rstrip("0123456789"), "Ohm"),
                     status="not_computable", reason="order_not_provided",
                 )
+    if closed_form:
+        if anchor is not None:
+            attributes["ocv_anchor"] = anchor
+        if "r_unresolved_min" not in metrics:
+            why = "order_not_provided" if not provided else f"ocv_anchor_{(anchor or {}).get('reason', 'not_computed')}"
+            metrics["r_unresolved_min"] = metric(None, "Ohm", status="not_computable", reason=why)
     attributes["provided"] = provided
     attributes["not_provided_reasons"] = sorted(set(reasons))
-    quality_flags = set(reasons)
+    quality_flags = set(reasons) | quality_extra
     anchors = [checkpoint] + ([data["checkpoint"]] if data is not None else [])
     if any(a is not None and a.get("baseline_rule") == "last_rest_sample" for a in anchors):
         # no rest sample within the baseline window: the rest's last sample, however long before the step
@@ -1121,6 +1262,30 @@ def _record(
         quality_flags=sorted(quality_flags),
         interpretation_limits=limits,
     )
+
+
+def _unresolved(metrics, attributes, quality_extra, fit, data, anchor, config) -> None:
+    """The overpotential still unrelaxed at the end of the window, against the OCV anchor, for a provided order.
+
+    The fit's relaxed voltage ``v_inf`` is where the resolved branches decay to. A process slower than the window
+    is still polarized there, so the cell's OCV lies beyond ``v_inf``. For such a process of resistance R_s and time
+    constant tau_s, the remaining voltage is ``I R_s (1 - exp(-T / tau_s)) exp(-s / tau_s)`` with both factors at most
+    one, so ``(v_inf - anchor) / I`` is a lower bound on R_s (summed over all slow processes), whatever tau_s is."""
+
+    if not anchor or anchor.get("status") != "computed":
+        return
+    plateau = data["plateau_a"]
+    gap = fit["v_inf"] - anchor["anchor_v"]
+    attributes["unresolved_overpotential_mv"] = gap * 1e3
+    bound = gap / plateau
+    noise = config.policy("ecm_min_branch_to_noise_ratio") * fit["rmse_v"]
+    if not np.isfinite(bound) or bound <= 0:
+        metrics["r_unresolved_min"] = metric(None, "Ohm", status="not_computable", reason="anchor_not_beyond_relaxed_voltage")
+    elif abs(gap) < noise:
+        metrics["r_unresolved_min"] = metric(None, "Ohm", status="not_computable", reason="unresolved_overpotential_below_noise")
+    else:
+        metrics["r_unresolved_min"] = metric(bound, "Ohm")
+        quality_extra.add("relaxation_incomplete_in_window")
 
 
 def ecm_summary_record(records: list[dict[str, Any]], *, cell_id: str, config: AnalysisConfig):

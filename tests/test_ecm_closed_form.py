@@ -464,3 +464,99 @@ def test_the_baseline_window_is_time_not_a_count_of_samples():
     measured, _ = pulse_checkpoint(signal, pulse, rest_current_threshold_a=0.001, plateau_tolerance=0.05)
     assert measured["baseline_rule"] == "rest_window" and 20 <= measured["baseline_samples"] <= 21
     assert measured["baseline_test_times_s"][-1] - measured["baseline_test_times_s"][0] <= 2.0 + 1e-9
+
+
+def _with_step_index(frame, split_times=()):
+    """A step index that changes with the current and also at each of ``split_times``: a cycler that logs one rest
+    as several programme steps."""
+
+    current = frame["current_a"].to_numpy()
+    t = frame["test_time_s"].to_numpy()
+    level = np.sign(np.round(current, 6))
+    change = np.r_[False, level[1:] != level[:-1]]
+    for split in split_times:
+        change |= np.r_[False, (t[1:] >= split) & (t[:-1] < split)]
+    return frame.with_columns(pl.Series("step_index", np.cumsum(change) + 1))
+
+
+def test_a_rest_logged_as_several_steps_is_one_rest_before_and_after_the_pulse():
+    """The Arbin sodium-ion files split the rest after a charge pulse into 16 s and 119 s; LG HG2 ends it with a 5 s
+    step. The relaxation window and the rest before the next pulse span every piece."""
+
+    plain = syn.pulse_file([10.0, 10.0, 10.0], rest_s=1500.0)
+    t = plain["test_time_s"].to_numpy()
+    i = plain["current_a"].to_numpy()
+    ends = t[1:][(i[:-1] != 0) & (i[1:] == 0)]   # the turn-off of each pulse
+    split = _with_step_index(plain, split_times=[end + 20.0 for end in ends])
+    whole = fits(analyse(_with_step_index(plain), mode="closed_form"), 1)
+    pieces = fits(analyse(split, mode="closed_form"), 1)
+    assert len(pieces) == len(whole) == 3
+    for a, b in zip(whole, pieces):
+        assert b["attributes"]["rest_after_pieces"] == 2 and a["attributes"]["rest_after_pieces"] == 1
+        assert b["attributes"]["rest_after_s"] == pytest.approx(a["attributes"]["rest_after_s"], abs=1.0)
+        assert b["attributes"]["relaxation_window_s"] == pytest.approx(a["attributes"]["relaxation_window_s"], abs=1.0)
+        assert b["attributes"]["rest_before_s"] == pytest.approx(a["attributes"]["rest_before_s"], abs=1.0)
+        for name in PARAMETERS[1]:
+            assert value(b, name) == pytest.approx(value(a, name), rel=1e-6)
+
+
+def test_a_branch_the_pulse_barely_charges_is_refused():
+    """A 2 s pulse charges the 150 s branch to 1.3 %: the second order is refused for it, with the excitation recorded."""
+
+    records = fits(analyse(syn.pulse_file([2.0, 2.0, 2.0], rest_s=1500.0), mode="closed_form"), 2)
+    assert records
+    for record in records:
+        excitation = record["attributes"]["branch_excitation"]
+        assert min(excitation.values()) < 0.05
+        assert "branch2:branch_excitation_below_min" in record["attributes"]["not_provided_reasons"]
+        for name in PARAMETERS[2]:
+            assert value(record, name) is None
+
+
+def _anchor_file(truth):
+    """Full cycle, then at each level a 10 % SOC step at 0.5C, an hour's rest and a 10 s discharge pulse with a 60 s
+    rest: an HPPC test whose slow branch outlasts the window after the pulse."""
+
+    rec = syn.Recorder(truth=truth)
+    syn._base(rec)
+    for _ in range(4):
+        rec.step(720, -1.0, 10.0)
+        rec.step(3600, 0.0, 10.0)
+        rec.step(10, -4.0, 0.1)
+        rec.step(60, 0.0, 0.1)
+    return rec.frame()
+
+
+def test_the_ocv_anchor_is_measured_and_bounds_the_resistance_slower_than_the_window():
+    truth = {**TRUTH, "r": (0.003, 0.004), "tau": (10.0, 600.0)}
+    records = fits(analyse(_anchor_file(truth), mode="closed_form"))
+    pulses = [r for r in records if r["attributes"]["pulses"][0]["duration_s"] == pytest.approx(10.0)]
+    assert pulses
+    delta_soc = -4.0 * 10.0 / 3600.0 / truth["capacity_ah"]
+    provided = []
+    for record in pulses:
+        anchor = record["attributes"]["ocv_anchor"]
+        assert anchor["status"] == "computed", anchor
+        assert anchor["delta_soc"] == pytest.approx(delta_soc, rel=1e-3)
+        assert anchor["ocv_slope_v_per_soc"] == pytest.approx(truth["ocv_slope"], rel=1e-3)
+        assert anchor["anchor_v"] == pytest.approx(anchor["rest_end_v"] + truth["ocv_slope"] * delta_soc, abs=1e-5)
+        if record["attributes"]["provided"]:
+            provided.append(record)
+    assert provided
+    for record in provided:
+        bound = value(record, "r_unresolved_min")
+        assert bound is not None and 0 < bound <= truth["r"][1]
+        assert "relaxation_incomplete_in_window" in record["quality"]["flags"]
+
+
+def test_no_ocv_anchor_after_a_step_of_the_other_direction():
+    """The first pulse of pulse_file follows a full charge: across the hysteresis gap the rest voltage is not the
+    discharge branch's OCV."""
+
+    records = fits(analyse(syn.pulse_file([10.0, 10.0, 10.0], rest_s=3600.0), mode="closed_form"), 1)
+    first = min(records, key=lambda r: r["source_intervals"][0]["start_time_s"])
+    assert first["attributes"]["ocv_anchor"] == {
+        "status": "not_computed", "rest_before_s": pytest.approx(3600.0, abs=10.0),
+        "reason": "direction_reversal_before_the_rest",
+    }
+    assert first["metrics"]["r_unresolved_min"]["value"] is None
