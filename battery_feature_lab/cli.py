@@ -44,22 +44,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar=("LOWER", "UPPER"),
         help="The cell's lower and upper cutoff voltages; the state-of-charge basis checks run ends against them.",
     )
-    command.add_argument(
-        "--ecm-fit",
-        choices=("auto", "closed_form", "pybop", "off"),
-        default="auto",
-        help=(
-            "Equivalent-circuit parameters of pulse tests, first and second order. auto: 0.1 s DC "
-            "resistance and post-pulse relaxation, with PyBOP if the default fit cannot run or converge; "
-            "closed_form: default fit only; pybop: PyBOP only (needs the "
-            "ecm extra); off."
-        ),
-    )
-    command.add_argument(
-        "--ocv-source",
-        choices=("gitt", "low_rate", "pulse_rest"),
-        help="Open-circuit-voltage source for slopes; by default GITT, then low rate, then pulse rests.",
-    )
     command.add_argument("--formation-cycles-to-exclude", type=int, default=1)
     command.add_argument("--reference-window-size", type=int, default=4)
     command.add_argument(
@@ -125,8 +109,6 @@ def main(argv: list[str] | None = None) -> int:
         temperature_column=args.temperature_column,
         rest_current_threshold_a=args.rest_current_threshold_a,
         voltage_limits_v=tuple(args.voltage_limits_v) if args.voltage_limits_v else None,
-        ecm_fit=args.ecm_fit,
-        ocv_source=args.ocv_source,
         cycle_summary=args.cycle_summary,
     )
     for path in result.files:

@@ -29,8 +29,6 @@ def analyze(
     analysis_policy: Mapping[str, float] | None = None,
     rest_current_threshold_a: float = 1e-4,
     voltage_limits_v: tuple[float, float] | None = None,
-    ecm_fit: str = "auto",
-    ocv_source: str | None = None,
     cycle_summary: str | Path | None = None,
 ) -> AnalysisResult:
     """Analyze a supported cycler file and write the machine-readable BFL contract.
@@ -56,8 +54,6 @@ def analyze(
         analysis_policy=dict(analysis_policy or {}),
         rest_current_threshold_a=rest_current_threshold_a,
         voltage_limits_v=voltage_limits_v,
-        ecm_fit=ecm_fit,
-        ocv_source=ocv_source,
     )
     return compile_analysis(
         Path(input_path), config, cycle_summary=Path(cycle_summary) if cycle_summary is not None else None

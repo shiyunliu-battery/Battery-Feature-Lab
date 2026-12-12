@@ -62,8 +62,7 @@ six-file write contract.
 | `voltage_column` | `str | None` | Exact provider-output column selected as analysis voltage. Does not alter normalized data. |
 | `temperature_column` | `str | None` | Exact provider-output column selected as analysis temperature. Does not alter normalized data. |
 | `voltage_limits_v` | `tuple[float, float] | None` | The cell's lower and upper cutoff voltages; the state-of-charge basis checks run ends against them. |
-| `ecm_fit` | `str` | `auto` (default: fixed 0.1 s DC resistance and relaxation fit, PyBOP if that fit cannot run or converge), `closed_form`, `pybop` or `off`. See `docs/test-structure.md`. |
-| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.5` defaults. |
+| `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.6` defaults. |
 
 Non-finite numbers, invalid ranges, empty channel names, unknown adapters, and unknown policy keys fail
 before analysis. Effective configuration is stored in `analysis_evidence.json` and contributes to the
@@ -229,9 +228,8 @@ operation.gitt
 response.gitt_ocv
 operation.low_rate_run
 operation.soc_basis
-response.ocv_source
-response.ecm_fit
-response.ecm_summary
+response.pulse_dc_resistance
+response.pulse_dc_resistance_summary
 response.ica_curve
 response.dva_curve
 evolution.capacity
@@ -314,8 +312,10 @@ equilibrium; it does not say how far from equilibrium.
 
 ## Scientific limits exposed by the API
 
-- Resistances come from equivalent-circuit fits of each pulse and are model parameters of the fitted circuit,
-  not intrinsic resistance or SOH; no stand-alone terminal `delta-V/delta-I` resistance is reported (the ECM `R0` is a fit parameter).
+- The only resistance of a pulse is its DC resistance 0.1 s after the step began (`response.pulse_dc_resistance`,
+  one record per pulse): the voltage change over the current change against the rest baseline. It is the apparent
+  resistance of the pulse as measured, not intrinsic resistance, SOH or a circuit parameter. BFL fits no equivalent
+  circuit and builds no open-circuit-voltage curve against state of charge.
 - Relaxation is finite terminal-voltage recovery, not equilibrium OCV.
 - Capacity-aligned coordinates are not SOC unless explicitly grounded.
 - Evolution requires source/joined cycle identity, structural completeness, and comparable operation:
