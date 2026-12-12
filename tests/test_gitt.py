@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-import pytest
 
 from battery_feature_lab.analysis import test_structure as ts
 from battery_feature_lab.analysis.schema import AnalysisConfig

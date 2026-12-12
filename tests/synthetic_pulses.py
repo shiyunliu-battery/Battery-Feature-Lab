@@ -19,7 +19,7 @@ class Recorder:
     def __init__(self, truth=TRUTH, soc0=0.0):
         self.t = 0.0
         self.soc = soc0
-        self.v_rc = np.zeros(2)
+        self.v_rc = np.zeros(len(truth["tau"]))
         self.truth = truth
         self.rows = []
 
@@ -33,7 +33,7 @@ class Recorder:
             v = self.ocv(self.soc) + current * tr["r0"] + float(np.sum(self.v_rc))
             if log:
                 self.rows.append((self.t, current, v, sample * dt))
-            for k in range(2):
+            for k in range(len(tr["tau"])):
                 a = np.exp(-dt / tr["tau"][k])
                 self.v_rc[k] = self.v_rc[k] * a + current * tr["r"][k] * (1 - a)
             self.soc += current * dt / 3600.0 / tr["capacity_ah"]

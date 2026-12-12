@@ -1,5 +1,6 @@
 """Records for the test structure of a whole file: pulse blocks, GITT, low-rate runs, the
-state-of-charge basis, open-circuit-voltage sources, and the equivalent-circuit fits."""
+state-of-charge basis, open-circuit-voltage sources, the equivalent-circuit fits of pulses, and the
+two-window peel of long relaxations."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import polars as pl
 
 from battery_feature_lab.analysis import test_structure as ts
 from battery_feature_lab.analysis.ecm_fit import analyze_ecm, ecm_summary_record
+from battery_feature_lab.analysis.relaxation_peel import analyze_relaxations
 from battery_feature_lab.analysis.schema import AnalysisConfig, make_record, metric
 
 _LIMITS = [
@@ -280,6 +282,9 @@ def analyze_test_structure(
     summary = ecm_summary_record(ecm, cell_id=cell_id, config=config)
     if summary is not None:
         records.append(summary)
+    # Long rests after constant-current steps (HPPC SOC steps, GITT): the two-window peel.
+    if config.ecm_fit != "off":
+        records.extend(analyze_relaxations(signal, basis, config, cell_id=cell_id))
     return records
 
 

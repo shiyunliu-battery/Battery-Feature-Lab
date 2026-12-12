@@ -289,7 +289,8 @@ def test_ecm_only_adds_current_knots_and_thins_around_meaningful_edges():
     current += 1e-4 * np.sin(t)
     voltage = 3.7 + 0.01 * current
     signal = {"t": t, "i": current, "v": voltage, "segments": [
-        {}, {}, {"duration_s": 15.0, "end": 3001},
+        {"phase": "rest"}, {"phase": "discharge"},
+        {"phase": "rest", "duration_s": 15.0, "start": 1500, "end": 3001},
     ]}
     unit = {"pulses": [{"start": 500, "end": 1500, "segment": 1, "current_a": -2.0}]}
     window = _unit_window(signal, unit, 600.0)
