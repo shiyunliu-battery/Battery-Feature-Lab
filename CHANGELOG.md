@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+Breaking: BFL no longer fits equivalent circuits or builds open-circuit-voltage curves. The only pulse resistance
+is the DC resistance at 0.1 s, now a record of its own for every pulse.
+
+- New `response.pulse_dc_resistance`, one record per accepted pulse, charge and discharge alike, with `r_dc_0_1s`:
+  voltage and current interpolated at 0.1 s after the step began, against the rest baseline (Naylor Marlow, Chen
+  and Wu 2024). Where no two samples on the plateau bracket 0.1 s within 0.2 s the value is `not_computable` with
+  the reason; no other time stands in for it. `response.pulse_dc_resistance_summary` counts the pulses by
+  direction, those with a value and the reasons for the others. Until now `r_dc_0_1s` was a metric of
+  `response.ecm_fit` and was given for the first pulse of each fit unit only.
+- The rest baseline is the rest samples in the last 2 s before the step, not the last 11 samples. Naylor Marlow,
+  Chen and Wu's script averages 11 samples, about 1-2 s of their 0.1-0.2 s rest logging; at other rates the same
+  count meant another time (90 s at 10 s logging) or refused a rest logged sparsely (LG HG2 at 45 °C: 6 samples in
+  240 s). A rest with no sample in the window gives its last sample, flagged `rest_baseline_last_sample_only`.
+  `too_few_rest_samples_for_dcir_baseline` is gone.
+- Removed: equivalent-circuit fits (`response.ecm_fit`, `response.ecm_summary`; the closed-form relaxation fit and
+  the PyBOP fit, with `R0`, `R1`, `C1`, `tau1`, `R2`, `C2`, `tau2` and `r_unresolved_min`), the `ecm_fit` option
+  (`--ecm-fit`), the `ecm` extra (PyBOP) and the `ecm_*` policy keys, now unknown keys that are refused. The
+  plateau tolerance of the 0.1 s samples is `dcir_plateau_tolerance` (0.05, as `ecm_plateau_tolerance` was).
+- Removed: open-circuit-voltage sources (`response.ocv_source`: the low-rate, pulse-rest and GITT curves and the
+  choice among them) and the `ocv_source` option (`--ocv-source`). `response.gitt_ocv`, the last rest sample of each
+  GITT step as measured, stays.
+- Analysis policy `bfl.analysis-policy/0.6`.
+
 ## 0.12.0 — 2026-12-09
 
 Breaking: the stand-alone terminal resistance records are removed (below), and a BDS handoff whose current direction

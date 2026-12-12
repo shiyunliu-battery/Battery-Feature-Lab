@@ -1,5 +1,7 @@
 """Records for the test structure of a whole file: pulse blocks, GITT, low-rate runs, the
-state-of-charge basis, open-circuit-voltage sources, and the equivalent-circuit fits."""
+state-of-charge basis, and the fixed-time 0.1 s DC resistance of every pulse.
+
+BFL fits no equivalent circuit and builds no open-circuit-voltage curve."""
 
 from __future__ import annotations
 
@@ -9,7 +11,13 @@ import numpy as np
 import polars as pl
 
 from battery_feature_lab.analysis import test_structure as ts
-from battery_feature_lab.analysis.ecm_fit import analyze_ecm, ecm_summary_record
+from battery_feature_lab.analysis.pulse_dcir import (
+    DCIR_TIME_S,
+    HPPC_PAPER,
+    HPPC_REFERENCE,
+    REST_BASELINE_WINDOW_S,
+    pulse_checkpoint,
+)
 from battery_feature_lab.analysis.schema import AnalysisConfig, make_record, metric
 
 _LIMITS = [
@@ -88,11 +96,6 @@ def analyze_test_structure(
     basis["quality_flags"] = _capacity_flags(basis, config.policy("capacity_agreement_fraction"))
     low_rate = ts.find_low_rate_runs(runs, c_ref, config)
     tables = [ts.gitt_points(signal, basis["soc"], group, config) for group in gitt]
-    ocv = ts.ocv_sources(
-        signal, basis["soc"], pulses["blocks"],
-        [(group[0]["direction"], points) for group, points in zip(gitt, tables)], low_rate, config,
-    )
-    choice = ts.choose_ocv(ocv, config.ocv_source)
     parameters = {k: config.policy(k) for k in _PARAMETER_KEYS}
     records: list[dict[str, Any]] = []
     soc = basis["soc"]
@@ -247,36 +250,143 @@ def analyze_test_structure(
                 **common(),
             )
         )
-    for name, source in ocv.items():
-        records.append(
-            make_record(
-                record_id=f"response.ocv_source:{name}",
-                record_type="response.ocv_source",
-                source_intervals=[],
-                attributes={
-                    "source": name,
-                    "soc_scale": basis["scale"],
-                    "used_for_slopes": name == choice,
-                    "kind": source["kind"],
-                    "branch": source.get("branch"),
-                    "point_count": len(source["points"]),
-                    "alternatives_present": sorted(set(ocv) - {name}),
-                },
-                series={"soc": [p["soc"] for p in source["points"]],
-                        "voltage_v": [p["voltage_v"] for p in source["points"]]},
-                method_name="ocv_from_" + name,
-                **common(),
-            )
-        )
-    ecm = analyze_ecm(
-        signal, pulses, basis, ocv, choice, config=config, cell_id=cell_id,
-        ocv_slope=ts.ocv_slope_v_per_soc,
-    )
-    records.extend(ecm)
-    summary = ecm_summary_record(ecm, cell_id=cell_id, config=config)
+    resistances = _pulse_resistance_records(signal, pulses["blocks"], basis, config, cell_id=cell_id)
+    records.extend(resistances)
+    summary = _pulse_resistance_summary(resistances, cell_id=cell_id)
     if summary is not None:
         records.append(summary)
     return records
+
+
+_DCIR_LIMITS = [
+    (
+        "r_dc_0_1s is the voltage change over the current change 0.1 s after the step began, against the mean of "
+        "the rest samples in the last 2 s before the step; it holds every process faster than 0.1 s and the start "
+        "of the slower ones."
+    ),
+    (
+        "It is the apparent resistance of the pulse as measured. BFL fits no equivalent circuit: it is not the "
+        "ohmic resistance R0 of one, and no RC branch is estimated."
+    ),
+    (
+        "A pulse that follows a short rest after another pulse (the charge pulse of an HPPC pair) starts while the "
+        "cell is still relaxing from it; rest_before_s gives that rest."
+    ),
+]
+
+
+def _pulse_resistance_records(
+    signal: dict[str, Any],
+    blocks: list[list[dict[str, Any]]],
+    basis: dict[str, Any],
+    config: AnalysisConfig,
+    *,
+    cell_id: str,
+) -> list[dict[str, Any]]:
+    """One record per accepted pulse: the fixed-time DC resistance at 0.1 s (``pulse_dcir.pulse_checkpoint``),
+    or why it cannot be computed. Charge and discharge pulses are each their own record."""
+
+    soc, t, segs = basis["soc"], signal["t"], signal["segments"]
+    tolerance = config.policy("dcir_plateau_tolerance")
+    parameters = {
+        "dcir_time_s": DCIR_TIME_S,
+        "rest_baseline_window_s": REST_BASELINE_WINDOW_S,
+        "dcir_plateau_tolerance": tolerance,
+        "rest_current_threshold_a": config.rest_current_threshold_a,
+    }
+    basis_flags = list(basis.get("quality_flags") or [])
+    if basis["scale"] == "observed_window_only":
+        basis_flags.append("soc_basis_cutoffs_not_verified")
+    records: list[dict[str, Any]] = []
+    for block_number, block in enumerate(blocks):
+        for number, pulse in enumerate(block):
+            checkpoint, why = pulse_checkpoint(
+                signal, pulse, rest_current_threshold_a=config.rest_current_threshold_a,
+                plateau_tolerance=tolerance,
+            )
+            start = pulse["start"]
+            attributes: dict[str, Any] = {
+                "block": block_number,
+                "pulse": number,
+                "pulse_block_record_id": f"operation.pulse_block:{block_number}",
+                "direction": pulse["direction"],
+                "current_a": float(pulse["current_a"]),
+                "duration_s": float(pulse["duration_s"]),
+                "termination": pulse["termination"],
+                "rest_before_s": float(pulse["rest_before_s"]),
+                "soc_start": float(soc[start]) if np.isfinite(soc[start]) else None,
+                "soc_scale": basis["scale"],
+                "soc_basis": basis["status"],
+                "cycle_index_at_start": segs[pulse["segment"]]["cycle_start"],
+                "time_s_at_start": float(t[start]),
+            }
+            flags = set(basis_flags)
+            if pulse["termination"] == "unknown":
+                flags.add("pulse_termination_unverified")
+            if checkpoint is None:
+                value = metric(None, "Ohm", status="not_computable", reason=why)
+            else:
+                value = metric(checkpoint["value_ohm"], "Ohm")
+                attributes["dc_resistance_checkpoint"] = {k: v for k, v in checkpoint.items() if k != "value_ohm"}
+                if checkpoint["baseline_rule"] == "last_rest_sample":
+                    # no rest sample within the baseline window: the rest's last sample, however long before the step
+                    flags.add("rest_baseline_last_sample_only")
+            records.append(
+                make_record(
+                    record_id=f"response.pulse_dc_resistance:{block_number}:{number}",
+                    record_type="response.pulse_dc_resistance",
+                    cell_id=cell_id,
+                    cycle_scope="file",
+                    source_intervals=[
+                        _interval(signal, segs[pulse["segment"] - 1]["start"], pulse["end"], "rest_and_pulse")
+                    ],
+                    attributes=attributes,
+                    metrics={"r_dc_0_1s": value},
+                    provider="BFL",
+                    method_name="fixed_time_dc_resistance_at_0_1_s",
+                    provider_version="battery-feature-lab",
+                    parameters=parameters,
+                    references=[HPPC_PAPER, HPPC_REFERENCE],
+                    applicability_status="applicable" if checkpoint is not None else "not_computable",
+                    applicability_reasons=[] if checkpoint is not None else [why],
+                    quality_status="warning" if flags or checkpoint is None else "ok",
+                    quality_flags=sorted(flags),
+                    interpretation_limits=_DCIR_LIMITS,
+                )
+            )
+    return records
+
+
+def _pulse_resistance_summary(records: list[dict[str, Any]], *, cell_id: str) -> dict[str, Any] | None:
+    """How many pulses have a 0.1 s DC resistance, by direction, and why the others have none."""
+
+    if not records:
+        return None
+    from collections import Counter
+
+    computed = [r for r in records if r["metrics"]["r_dc_0_1s"]["status"] == "ok"]
+    reasons = Counter(r["metrics"]["r_dc_0_1s"]["reason"] for r in records if r not in computed)
+    return make_record(
+        record_id="response.pulse_dc_resistance_summary",
+        record_type="response.pulse_dc_resistance_summary",
+        cell_id=cell_id,
+        cycle_scope="file",
+        source_intervals=[],
+        attributes={
+            "direction_counts": dict(sorted(Counter(r["attributes"]["direction"] for r in records).items())),
+            "computed_direction_counts": dict(sorted(Counter(r["attributes"]["direction"] for r in computed).items())),
+            "rejection_counts_by_reason": dict(sorted(reasons.items())),
+            "member_record_ids": [r["record_id"] for r in records],
+        },
+        metrics={
+            "pulse_count": metric(len(records), "1"),
+            "computed_count": metric(len(computed), "1"),
+        },
+        provider="BFL",
+        method_name="fixed_time_dc_resistance_at_0_1_s",
+        provider_version="battery-feature-lab",
+        interpretation_limits=_DCIR_LIMITS[:2],
+    )
 
 
 def _capacity_flags(basis, agreement):

@@ -584,7 +584,7 @@ def compile_analysis(
 def _test_structure_records(
     frame: polars.DataFrame, config: AnalysisConfig, cell_id: str
 ) -> list[dict[str, Any]]:
-    """Pulse tests, GITT, low-rate runs, SOC basis, OCV sources and equivalent-circuit fits."""
+    """Pulse tests and their 0.1 s DC resistance, GITT, low-rate runs and the SOC basis."""
 
     if "voltage_v" not in frame.columns or "current_a" not in frame.columns:
         return []
