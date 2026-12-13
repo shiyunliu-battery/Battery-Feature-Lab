@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added programme identification from BDS frames, repeated-step proposals, test
+  detection with evidence and an optional in-memory `AnalysisResult.programme` view.
+  The existing waveform, pulse resistance and EIS artifacts are unchanged.
+
 ## 0.13.0 — 2026-12-13
 
 Breaking: BFL no longer fits equivalent circuits or builds open-circuit-voltage curves. The only pulse resistance

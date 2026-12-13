@@ -253,7 +253,9 @@ def test_provider_error_does_not_use_local_cycle_summary_fallback(
 
 def test_public_api_is_exact() -> None:
     assert bfl.__all__ == [
-        "AnalysisResult", "TimeDomainResult", "analyze", "analyze_cycle_summary", "analyze_eis", "analyze_eis_time_domain"
+        "AnalysisResult", "Identification", "IdentificationSettings", "ProgrammeStep", "Segment",
+        "TimeDomainResult", "analyze", "analyze_cycle_summary", "analyze_eis", "analyze_eis_time_domain",
+        "cell_temperature_column", "detect_tests", "identify", "identify_steps", "test_structure",
     ]
 
 

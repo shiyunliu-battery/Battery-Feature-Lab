@@ -9,17 +9,56 @@ interface and its modality-specific contract are documented in [EIS analysis](ei
 Python 3.11 and 3.12 are supported.
 
 ```console
-python -m pip install "battery-feature-lab>=0.7,<0.8"
+python -m pip install .  # from a checkout that includes programme identification
 ```
 
 Optional extras:
 
 ```console
-python -m pip install "battery-feature-lab[bdf]>=0.7,<0.8"  # native formal-BDF input
-python -m pip install "battery-feature-lab[ai]>=0.7,<0.8"   # OpenAI example notebook
+python -m pip install ".[bdf]"  # native formal-BDF input
+python -m pip install ".[ai]"   # OpenAI example notebook
 ```
 
 For repository development, clone the project and run `uv sync --extra dev`.
+
+## Programme identification
+
+For a quick inventory, pass the original Polars frame from BDS. Check the source units
+and current polarity first. Keep vendor labels and the source row order.
+
+```python
+import bds
+import bfl
+
+frame, report = bds.read_with_report("cell.csv", keep_raw=True)
+programme = bfl.identify(frame)
+segments = [s.as_json() for s in programme.segments]
+steps = bfl.identify_steps(segments)
+tests = bfl.detect_tests(
+    programme.segments,
+    detectors={"drive": {"kind": "dynamic", "min_duration_s": 120}},
+)
+```
+
+- `identify(frame, settings=None, members=None)` needs nondecreasing `test_time_s`,
+  charge-positive `current_a` and `voltage_v`. It writes no files. It uses tester steps
+  and cycles, then step labels, then current changes. `programme.basis` records the choice.
+  Row bounds are zero-based and inclusive. Missing current stays unknown. Pass
+  `IdentificationSettings(rest_threshold_A=...)` to override the scale-based rest threshold.
+  Optional `members` maps each pack group to a mapping of member names to frame columns.
+- `identify_steps(segments)` uses the serialized segments, including repeated step
+  numbers, to propose steps and end conditions for review. A timed pulse is insufficient
+  evidence for an HPPC protocol. Step proposals do not assert the experimenter's intent.
+- `detect_tests` applies ordered rules supplied by the caller. It returns the matching
+  types and evidence in rule order. Provide `current_label` for common current levels across
+  files, `nominal_capacity_ah` for C-rates and `structure_records=bfl.test_structure(result.records)`
+  for full-run block IDs. An empty block list rules out that structural finding.
+  A missing structure assessment leaves it unknown.
+- `analyze(..., programme_settings=bfl.IdentificationSettings())` returns the same view
+  on the analysis frame in `result.programme`. The default is `None`. The six artifacts and
+  analytical phase records stay unchanged. A single numbered CC-CV step may include more
+  than one phase. If a staged export dropped vendor columns, use `identify` on the
+  original BDS frame to preserve the source labels.
 
 ## `bfl.analyze`
 
@@ -39,6 +78,10 @@ bfl.analyze(
     voltage_column=None,
     temperature_column=None,
     analysis_policy=None,
+    rest_current_threshold_a=1e-4,
+    voltage_limits_v=None,
+    cycle_summary=None,
+    programme_settings=None,
 ) -> AnalysisResult
 ```
 
@@ -65,7 +108,7 @@ six-file write contract.
 | `analysis_policy` | `Mapping[str, float] | None` | Named overrides for the versioned `bfl.analysis-policy/0.6` defaults. |
 
 Non-finite numbers, invalid ranges, empty channel names, unknown adapters, and unknown policy keys fail
-before analysis. Effective configuration is stored in `analysis_evidence.json` and contributes to the
+before analysis. The analytical configuration is stored in `analysis_evidence.json` and contributes to the
 deterministic run ID; the output directory does not.
 
 ### Example: raw file through BDS

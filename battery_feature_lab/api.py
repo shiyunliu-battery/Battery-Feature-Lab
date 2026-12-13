@@ -10,6 +10,7 @@ from typing import Any
 
 from battery_feature_lab.analysis.compiler import compile_analysis
 from battery_feature_lab.analysis.schema import AnalysisConfig, AnalysisResult
+from battery_feature_lab.identification import IdentificationSettings
 
 
 def analyze(
@@ -30,8 +31,13 @@ def analyze(
     rest_current_threshold_a: float = 1e-4,
     voltage_limits_v: tuple[float, float] | None = None,
     cycle_summary: str | Path | None = None,
+    programme_settings: IdentificationSettings | None = None,
 ) -> AnalysisResult:
     """Analyze a supported cycler file and write the machine-readable BFL contract.
+
+    Supply programme_settings=IdentificationSettings() to return the programme
+    view in memory as result.programme. This uses the time-ordered analysis
+    frame and the same settings as identify(). It does not change the artifacts.
 
     ``rest_current_threshold_a`` is the largest current magnitude treated as rest. Without a source
     step-type column, phase segments are cut where the current crosses it, so a file whose rest current
@@ -56,7 +62,8 @@ def analyze(
         voltage_limits_v=voltage_limits_v,
     )
     return compile_analysis(
-        Path(input_path), config, cycle_summary=Path(cycle_summary) if cycle_summary is not None else None
+        Path(input_path), config, cycle_summary=Path(cycle_summary) if cycle_summary is not None else None,
+        programme_settings=programme_settings,
     )
 
 
