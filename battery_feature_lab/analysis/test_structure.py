@@ -1,11 +1,13 @@
 """Test structure found from the signal alone.
 
-The module answers four questions about a whole file, without a declared protocol:
+The module answers three questions about a whole file, without a declared protocol:
 
 1. Which short current steps are a deliberate pulse test, whatever their length, and which are accidents?
-2. Which stretches are GITT, low-rate (pseudo-OCV) or full charge and discharge runs?
+2. Which stretches are GITT, low-rate or full charge and discharge runs?
 3. What state-of-charge basis do the measured full charge and discharge give?
-4. Which open-circuit-voltage sources does the file hold?
+
+It builds no open-circuit-voltage curve and chooses no open-circuit-voltage source. The only rest voltages it
+reports are the last samples of the rests of a GITT (``gitt_points``), as measured.
 
 Everything here is deterministic and generic: no cell chemistry, no cycler and no pulse length is assumed.
 The thresholds are entries of ``DEFAULT_ANALYSIS_POLICY`` and are written into every record's parameters.
@@ -660,7 +662,7 @@ def find_low_rate_runs(
     reference_capacity_ah: float | None,
     config: AnalysisConfig,
 ) -> list[dict[str, Any]]:
-    """Runs that cover most of the capacity at a low rate: pseudo-OCV curves."""
+    """Runs that cover most of the capacity at a low rate."""
 
     if not reference_capacity_ah:
         return []
@@ -676,121 +678,3 @@ def find_low_rate_runs(
         ):
             out.append({**run, "c_rate": float(c_rate)})
     return out
-
-
-# ---------------------------------------------------------------------------------------------------
-# Open-circuit-voltage sources
-
-
-def _rest_end_voltage(signal: dict[str, Any], seg: dict[str, Any]) -> float | None:
-    """The last finite voltage sample of a rest (see ``gitt_points``)."""
-
-    v = signal["v"][seg["start"] : seg["end"]]
-    v = v[np.isfinite(v)]
-    return float(v[-1]) if v.size >= 3 else None
-
-
-def _branch_curve(curves: dict[str, tuple[np.ndarray, np.ndarray]]) -> dict[str, Any]:
-    """Charge and discharge branches on one state-of-charge grid: their mean where both exist, else the
-    one branch, named. Branches are never interleaved point by point."""
-
-    grid = np.linspace(0.02, 0.98, 49)
-    values = {}
-    for name, (s, v) in curves.items():
-        order = np.argsort(s)
-        values[name] = np.interp(grid, s[order], v[order], left=np.nan, right=np.nan)
-    if len(values) == 2:
-        merged = np.nanmean(np.vstack(list(values.values())), axis=0)
-        branch = "mean of the charge and the discharge curve"
-    else:
-        name, merged = next(iter(values.items()))
-        branch = f"{name} curve only (charge and discharge not averaged)"
-    points = [{"soc": float(s), "voltage_v": float(v)} for s, v in zip(grid, merged) if np.isfinite(v)]
-    return {"kind": "curve", "branch": branch, "points": points}
-
-
-def ocv_sources(
-    signal: dict[str, Any],
-    soc: np.ndarray,
-    pulse_blocks: list[list[dict[str, Any]]],
-    gitt_tables: list[tuple[str, list[dict[str, Any]]]],
-    low_rate_runs: list[dict[str, Any]],
-    config: AnalysisConfig,
-) -> dict[str, dict[str, Any]]:
-    """Each open-circuit-voltage source the file holds, as its own table (never merged).
-    ``gitt_tables`` holds each titration's direction and its ``gitt_points``."""
-
-    segs = signal["segments"]
-    sources: dict[str, dict[str, Any]] = {}
-    # GITT and low rate: the first run of each direction is a branch; both branches are averaged.
-    curves: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-    for direction, points in gitt_tables:
-        known = [p for p in points if p["soc"] is not None]
-        if len(known) >= 3:
-            soc_v = np.array([(p["soc"], p["voltage_v"]) for p in known])
-            curves.setdefault(direction, (soc_v[:, 0], soc_v[:, 1]))
-    if curves:
-        sources["gitt"] = _branch_curve(curves)
-    curves = {}
-    for run in low_rate_runs:
-        s = soc[run["start"] : run["end"]]
-        v = signal["v"][run["start"] : run["end"]]
-        keep = np.isfinite(s) & np.isfinite(v)
-        if keep.sum() >= 20:
-            curves.setdefault(run["phase"], (s[keep], v[keep]))
-    if curves:
-        sources["low_rate"] = {
-            **_branch_curve(curves),
-            "c_rates": [float(r["c_rate"]) for r in low_rate_runs],
-        }
-    # Pulse tests: the rest voltage before the pulses that follow the longest rests of each block.
-    points = []
-    for block in pulse_blocks:
-        longest = max(p["rest_before_s"] for p in block)
-        for pulse in block:
-            if pulse["rest_before_s"] >= 0.5 * longest:
-                seg = segs[pulse["segment"] - 1]
-                v = _rest_end_voltage(signal, seg)
-                s = soc[pulse["start"]] if np.isfinite(soc[pulse["start"]]) else None
-                if v is not None and s is not None:
-                    points.append({"soc": float(s), "voltage_v": v, "rest_s": seg["duration_s"]})
-    if points:
-        unique: dict[int, dict[str, Any]] = {}
-        for p in points:  # one point per 1 % of SOC: the first (pulses of one set share the rest)
-            unique.setdefault(round(p["soc"] * 100), p)
-        sources["pulse_rest"] = {
-            "kind": "points",
-            "points": sorted(unique.values(), key=lambda p: p["soc"]),
-        }
-    return sources
-
-
-def choose_ocv(sources: dict[str, dict[str, Any]], preferred: str | None = None) -> str | None:
-    """The source used for slopes: the preferred one if the file has it; GITT, then low rate,
-    then the pulse-test rests. When only one source exists it is the one."""
-
-    if preferred and preferred in sources:
-        return preferred
-    for name in ("gitt", "low_rate", "pulse_rest"):
-        if name in sources:
-            return name
-    return None
-
-
-def ocv_slope_v_per_soc(source: dict[str, Any] | None, soc: float, half_width: float = 0.1) -> float | None:
-    """Local slope dOCV/dSOC (V per unit SOC) from the chosen table, by a least-squares line over
-    the points within ``half_width`` of ``soc`` (at least three points)."""
-
-    if not source or not np.isfinite(soc):
-        return None
-    pts = source["points"]
-    s = np.array([p["soc"] for p in pts])
-    v = np.array([p["voltage_v"] for p in pts])
-    near = np.abs(s - soc) <= half_width
-    if near.sum() < 3:
-        order = np.argsort(np.abs(s - soc))[:3]
-        near = np.zeros_like(near)
-        near[order] = True
-    if np.unique(s[near]).size < 3 or not s.min() <= soc <= s.max():
-        return None
-    return float(np.polyfit(s[near], v[near], 1)[0])

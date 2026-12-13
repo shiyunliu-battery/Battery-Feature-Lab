@@ -1,4 +1,4 @@
-"""Test structure: pulses of any length, accidents, GITT, low-rate runs, SOC basis, OCV sources."""
+"""Test structure: pulses of any length, accidents, GITT, low-rate runs, SOC basis."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def test_unverified_soc_levels_do_not_turn_a_pulse_set_into_hppc():
     frame = syn.hppc_file(soc_levels=5)
     for voltage_limits, expected in ((None, "pulse_set"), ((3.0, 4.2), "hppc_like")):
         config = AnalysisConfig(
-            rest_current_threshold_a=1e-3, voltage_limits_v=voltage_limits, ecm_fit="off"
+            rest_current_threshold_a=1e-3, voltage_limits_v=voltage_limits
         )
         blocks = [
             record["attributes"]
@@ -122,7 +122,7 @@ def test_charge_and_discharge_capacities_that_disagree_are_flagged():
     frame = frame.with_columns(
         pl.when(pl.col("current_a") < 0).then(pl.col("current_a") * 1.2).otherwise(pl.col("current_a")).alias("current_a")
     )
-    config = AnalysisConfig(rest_current_threshold_a=1e-3, voltage_limits_v=(3.0, 4.2), ecm_fit="off")
+    config = AnalysisConfig(rest_current_threshold_a=1e-3, voltage_limits_v=(3.0, 4.2))
     record = next(r for r in analyze_test_structure(frame, config, cell_id="x") if r["record_type"] == "operation.soc_basis")
     assert "charge_and_discharge_capacity_differ" in record["quality"]["flags"]
     assert record["quality"]["status"] == "warning"
@@ -169,30 +169,23 @@ def test_equal_steps_separated_by_charging_are_not_one_titration():
     assert ts.find_gitt(signal, basis["reference_capacity_ah"], CONFIG) == []
 
 
-def test_low_rate_runs_are_found_and_both_branches_are_averaged():
+def test_low_rate_runs_are_found():
     frame = syn.low_rate_file()
-    signal, runs, _, basis = structure(frame)
+    _, runs, _, basis = structure(frame)
     low = ts.find_low_rate_runs(runs, basis["reference_capacity_ah"], CONFIG)
     assert {r["phase"] for r in low} == {"charge", "discharge"}
-    sources = ts.ocv_sources(signal, basis["soc"], [], [], low, CONFIG)
-    assert set(sources) == {"low_rate"}
-    assert "mean of the charge and the discharge" in sources["low_rate"]["branch"]
-    slope = ts.ocv_slope_v_per_soc(sources["low_rate"], 0.5)
-    assert slope == pytest.approx(syn.TRUTH["ocv_slope"], rel=0.05)
 
 
-def test_ocv_sources_stay_separate_and_the_one_present_is_used():
-    frame = syn.hppc_file(soc_levels=3)
-    signal, _, _, basis = structure(frame)
-    pulses = ts.find_pulses(signal, basis["reference_capacity_ah"], CONFIG)
-    sources = ts.ocv_sources(signal, basis["soc"], pulses["blocks"], [], [], CONFIG)
-    assert list(sources) == ["pulse_rest"]
-    assert ts.choose_ocv(sources) == "pulse_rest"
-    assert ts.choose_ocv(sources, "gitt") == "pulse_rest"  # not present: the one present is used
-    both = {**sources, "gitt": sources["pulse_rest"], "low_rate": sources["pulse_rest"]}
-    assert ts.choose_ocv(both) == "gitt"
-    assert ts.choose_ocv(both, "low_rate") == "low_rate"
-    assert ts.ocv_slope_v_per_soc(sources["pulse_rest"], 0.9) == pytest.approx(1.2, rel=1e-3)
+def test_no_open_circuit_voltage_source_is_built():
+    """BFL builds no OCV curve: no pulse-rest, low-rate or GITT source, and no slope."""
+
+    from battery_feature_lab.analysis.test_records import analyze_test_structure
+
+    for frame in (syn.low_rate_file(), syn.hppc_file(soc_levels=3)):
+        types = {r["record_type"] for r in analyze_test_structure(frame, CONFIG, cell_id="synthetic")}
+        assert "response.ocv_source" not in types
+    for name in ("ocv_sources", "choose_ocv", "ocv_slope_v_per_soc"):
+        assert not hasattr(ts, name)
 
 
 def test_blocks_split_where_cycling_separates_two_reference_tests():
@@ -218,8 +211,9 @@ def test_policy_names_are_validated():
         AnalysisConfig(analysis_policy={"pulse_min_group_size": 2.5})
     with pytest.raises(ValueError):
         AnalysisConfig(voltage_limits_v=(3.0, 3.0))
-    with pytest.raises(ValueError):
-        AnalysisConfig(ocv_source="nonsense")
+    for removed in ("ocv_source", "ecm_fit"):
+        with pytest.raises(TypeError):
+            AnalysisConfig(**{removed: "auto"})
     assert np.isclose(CONFIG.policy("pulse_max_capacity_fraction"), 0.05)
 
 
@@ -270,24 +264,3 @@ def test_repeated_undeclared_limits_keep_an_observed_window_basis():
     assert limits["basis"] == "inferred_from_repeated_run_ends"
     assert basis["status"] == "anchored_on_unverified_end_voltages"
     assert basis["scale"] == "observed_window_only"
-
-
-def test_ecm_only_adds_current_knots_and_thins_around_meaningful_edges():
-    from battery_feature_lab.analysis.ecm_fit import _unit_window
-
-    t = np.linspace(0.0, 30.0, 3001)
-    current = np.where((t >= 5.0) & (t < 15.0), -2.0, 0.0)
-    current += 1e-4 * np.sin(t)
-    voltage = 3.7 + 0.01 * current
-    signal = {"t": t, "i": current, "v": voltage, "segments": [
-        {}, {}, {"duration_s": 15.0, "end": 3001},
-    ]}
-    unit = {"pulses": [{"start": 500, "end": 1500, "segment": 1, "current_a": -2.0}]}
-    window = _unit_window(signal, unit, 600.0)
-    assert window is not None
-    assert len(window["t"]) == len(window["v"]) == 500
-    assert len(window["drive_t"]) > len(window["t"])
-    assert len(window["solver_stops"]) == 4
-    assert np.all(np.isin(window["solver_stops"], window["t"]))
-    assert np.all(np.diff(window["drive_t"]) > 0)
-    assert np.all(np.isin(window["v"], voltage))

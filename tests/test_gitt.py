@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-import pytest
 
 from battery_feature_lab.analysis import test_structure as ts
 from battery_feature_lab.analysis.schema import AnalysisConfig
@@ -73,27 +72,3 @@ def test_each_titration_is_its_own_record():
     assert table["attributes"]["gitt_record_id"] == "operation.gitt:0"
     assert table["series"]["voltage_v"] == PUBLISHED_V
     assert ts.WEPPNER_HUGGINS in table["method"]["references"]
-
-
-# CALB 58 Ah cell 4 (Zenodo 10.5281/zenodo.22301764, CC BY 4.0): BFL rest points of its discharge and its
-# charge titration between 28 % and 63 % SOC. The branches differ by up to 17 mV.
-DISCHARGE = [(0.6322, 3.8601), (0.5883, 3.8068), (0.5444, 3.7532), (0.5005, 3.7185), (0.4565, 3.6891),
-             (0.4126, 3.669), (0.3687, 3.653), (0.3248, 3.6387), (0.2808, 3.624)]
-CHARGE = [(0.2808, 3.6394), (0.3247, 3.6524), (0.3687, 3.6663), (0.4126, 3.6829), (0.4565, 3.7039),
-          (0.5005, 3.7278), (0.5444, 3.768), (0.5883, 3.824), (0.6322, 3.8766)]
-
-
-def test_charge_and_discharge_titrations_are_averaged_not_interleaved():
-    tables = [
-        (direction, [{"soc": s, "voltage_v": v} for s, v in points])
-        for direction, points in (("discharge", DISCHARGE), ("charge", CHARGE))
-    ]
-    sources = ts.ocv_sources({"segments": [], "v": np.array([])}, np.array([]), [], tables, [], CONFIG)
-    gitt = sources["gitt"]
-    assert gitt["branch"] == "mean of the charge and the discharge curve"
-    soc = np.array([p["soc"] for p in gitt["points"]])
-    assert np.all(np.diff(soc) > 0)
-    d, c = np.array(DISCHARGE)[::-1], np.array(CHARGE)
-    for p in gitt["points"]:
-        expected = (np.interp(p["soc"], d[:, 0], d[:, 1]) + np.interp(p["soc"], c[:, 0], c[:, 1])) / 2
-        assert p["voltage_v"] == pytest.approx(expected)
