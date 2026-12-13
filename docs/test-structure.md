@@ -107,4 +107,4 @@ bfl analyze cell.parquet --output-dir out --nominal-capacity-ah 5 --voltage-limi
 ```
 
 No extra is needed. The `--ecm-fit` and `--ocv-source` options, the `ecm` extra (PyBOP) and the `ecm_*` policy keys
-were removed after 0.12.0.
+were removed in 0.13.0.
