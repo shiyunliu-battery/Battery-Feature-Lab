@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0 — 2026-12-13
+
 Breaking: BFL no longer fits equivalent circuits or builds open-circuit-voltage curves. The only pulse resistance
 is the DC resistance at 0.1 s, now a record of its own for every pulse.
 
