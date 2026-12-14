@@ -162,6 +162,21 @@ def low_rate_file():
     return rec.frame()
 
 
+def transition_then_discharge_file(current, transition_a=-0.0026):
+    """Full charge, rest, then one sample at a few milliamperes 0.12 s long (a tester passing into the next step,
+    logged under a step of its own) and a discharge to empty at ``current``."""
+
+    rec = Recorder()
+    ends = []
+    for block in (lambda: rec.step(600, 0.0, 10.0), lambda: rec.charge_to_full(1.0), lambda: rec.step(1800, 0.0, 10.0),
+                  lambda: rec.step(0.12, transition_a, 0.12), lambda: rec.discharge_to_empty(current, dt=30.0),
+                  lambda: rec.step(600, 0.0, 10.0)):
+        block()
+        ends.append(len(rec.rows))
+    steps = np.repeat(np.arange(1, len(ends) + 1), np.diff([0, *ends]))   # the source's step column
+    return rec.frame().with_columns(pl.Series("step_index", steps))
+
+
 def top_pulse_file():
     """Full charge, discharge, charge, then 3 % of the capacity out and a 10 s charge pulse that ends
     at the upper voltage (as an HPPC charge pulse does near 100 %), then a full discharge."""

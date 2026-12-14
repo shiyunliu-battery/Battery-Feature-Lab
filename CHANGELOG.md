@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed the rate of a low-rate run (`operation.low_rate_run`, pseudo-OCV): it is the current of the segment
+  that moved most of the run's charge, not of its first segment. A tester may log a sample or two at a few
+  milliamperes under a step of its own before a step's current is reached (an Arbin step of one sample, 0.12 s,
+  at -2.6 mA before a 2 A discharge); the run's rate was that sample's, so a C/5 discharge of a 10 Ah cell was
+  recorded as 0.000245 C and the file as a pseudo-OCV test. Runs carry `main_current_a` beside `first_current_a`.
+
 ## 0.14.0 — 2026-12-14
 
 - Added programme identification from BDS frames, repeated-step proposals, test

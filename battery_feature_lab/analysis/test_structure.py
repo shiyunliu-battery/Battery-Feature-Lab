@@ -172,6 +172,8 @@ def merge_runs(signal: dict[str, Any]) -> list[dict[str, Any]]:
             previous["q_abs_ah"] += seg["q_abs_ah"]
             previous["v_end"] = seg["v_end"]
             previous["has_time_gap"] = previous["has_time_gap"] or seg["has_time_gap"]
+            if seg["q_abs_ah"] > previous["_main_q_ah"]:
+                previous["main_current_a"], previous["_main_q_ah"] = seg["current_a"], seg["q_abs_ah"]
             continue
         runs.append(
             {
@@ -188,8 +190,14 @@ def merge_runs(signal: dict[str, Any]) -> list[dict[str, Any]]:
                 "v_end": seg["v_end"],
                 "has_time_gap": seg["has_time_gap"],
                 "first_current_a": seg["current_a"],
+                # the current of the segment that moved most of the run's charge: a tester may log a sample or two
+                # at a few milliamperes before it reaches a step's current, and the run's rate is not that sample's
+                "main_current_a": seg["current_a"],
+                "_main_q_ah": seg["q_abs_ah"],
             }
         )
+    for run in runs:
+        run.pop("_main_q_ah")
     return runs
 
 
@@ -662,7 +670,8 @@ def find_low_rate_runs(
     reference_capacity_ah: float | None,
     config: AnalysisConfig,
 ) -> list[dict[str, Any]]:
-    """Runs that cover most of the capacity at a low rate."""
+    """Runs that cover most of the capacity at a low rate: the rate of the segment that moved most of the run's
+    charge, not of its first sample (which may be a tester's transition at a few milliamperes)."""
 
     if not reference_capacity_ah:
         return []
@@ -670,7 +679,7 @@ def find_low_rate_runs(
     min_fraction = config.policy("low_rate_min_capacity_fraction")
     out = []
     for run in runs:
-        c_rate = abs(run["first_current_a"]) / reference_capacity_ah
+        c_rate = abs(run["main_current_a"]) / reference_capacity_ah
         if (
             run["q_abs_ah"] / reference_capacity_ah >= min_fraction
             and c_rate <= max_rate

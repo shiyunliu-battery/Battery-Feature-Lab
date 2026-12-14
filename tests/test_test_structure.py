@@ -176,6 +176,18 @@ def test_low_rate_runs_are_found():
     assert {r["phase"] for r in low} == {"charge", "discharge"}
 
 
+@pytest.mark.parametrize(("current", "low"), [(0.4, False), (0.1, True)])
+def test_a_transition_sample_does_not_set_the_rate_of_a_run(current, low):
+    """A run that starts with a 2.6 mA sample is a C/5 discharge at 0.4 A on 2 Ah, not a C/770 one."""
+    _, runs, _, basis = structure(syn.transition_then_discharge_file(current))
+    discharge = max((r for r in runs if r["phase"] == "discharge"), key=lambda r: r["q_abs_ah"])
+    assert abs(discharge["first_current_a"]) < 0.01 and abs(discharge["main_current_a"]) == pytest.approx(current)
+    found = [r for r in ts.find_low_rate_runs(runs, basis["reference_capacity_ah"], CONFIG) if r["phase"] == "discharge"]
+    assert bool(found) is low
+    if low:
+        assert found[0]["c_rate"] == pytest.approx(current / basis["reference_capacity_ah"], rel=0.05)
+
+
 def test_no_open_circuit_voltage_source_is_built():
     """BFL builds no OCV curve: no pulse-rest, low-rate or GITT source, and no slope."""
 
