@@ -58,6 +58,34 @@ def test_label_fallback_and_member_channels_preserve_the_source():
     assert result.segments[0].members["pack"]["C1"] == (4.0, 3.0, 4.0)
 
 
+def test_nullable_record_bounds_keep_rows_and_exact_known_ids():
+    start = 2**53 + 1
+    data = frame(
+        [1.0, 1.0, 0.0, 0.0, -1.0, -1.0],
+        record_index=[None, 1, start, start + 1, 4, None],
+        step_index=[1, 1, 2, 2, 3, 3],
+    )
+    segments = bfl.identify(data).segments
+    assert [s.records for s in segments] == [None, (start, start + 1), None]
+    assert [s.as_json()["rows"] for s in segments] == [[0, 1], [2, 3], [4, 5]]
+
+
+def test_nonfinite_indices_use_the_same_fallback_as_missing_indices():
+    data = frame(
+        [1.0, 1.0, 0.0, 0.0],
+        step_index=[1.0, float("nan"), 2.0, 2.0],
+        cycle_index=[1.0, float("inf"), 1.0, 1.0],
+        record_index=[1.0, float("nan"), 3.0, 4.0],
+        **{"raw:Md": ["C", "C", "R", "R"]},
+    )
+    found = bfl.identify(data)
+    assert found.basis["method"] == "step label"
+    assert [s.records for s in found.segments] == [None, (3, 4)]
+    numbered = bfl.identify(data.with_columns(pl.Series("step_index", [1, 1, 2, 2])))
+    assert numbered.basis["column"] == "step_index"
+    assert [s.step for s in numbered.segments] == [1, 2]
+
+
 def test_unknown_is_not_rest_and_integrals_do_not_bridge_a_missing_row():
     result = bfl.identify(frame([0.0, 0.0, None, None, 1.0, 1.0]))
     assert [s.mode for s in result.segments] == ["rest", "unknown", "charge"]

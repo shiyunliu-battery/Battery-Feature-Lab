@@ -202,6 +202,9 @@ def _column(frame, name: str, dtype=float):
             return series.cast(float, strict=False).to_numpy().astype(float)
         except Exception:  # noqa: BLE001
             return None
+    # NumPy promotes nullable integers to floats, losing both None and large record IDs.
+    if series.null_count():
+        return np.asarray(series.to_list(), dtype=object)
     return series.to_numpy()
 
 
@@ -407,6 +410,15 @@ def identify(
         if s.rest_threshold_A is not None
         else max(s.rest_fraction * scale, s.rest_floor_A)
     )
+    # Float-backed counters can use NaN for an absent ID. Apply the same fallback
+    # as for nulls before choosing the cut basis or recording source bounds.
+    counters = [
+        pl.when(pl.col(name).is_finite()).then(pl.col(name)).alias(name)
+        for name in ("step_index", "cycle_index", "record_index")
+        if name in frame.columns and frame[name].dtype.is_float()
+    ]
+    if counters:
+        frame = frame.with_columns(counters)
     steps = _column(frame, "step_index", dtype=object)
     cycles = _column(frame, "cycle_index", dtype=object)
     records = _column(frame, "record_index", dtype=object)

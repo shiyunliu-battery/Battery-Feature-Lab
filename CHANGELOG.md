@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+## 0.14.0 — 2026-12-14
+
 - Added programme identification from BDS frames, repeated-step proposals, test
   detection with evidence and an optional in-memory `AnalysisResult.programme` view.
   The existing waveform, pulse resistance and EIS artifacts are unchanged.
+- Added `bfl.identify`, `bfl.identify_steps`, `bfl.detect_tests` and `bfl.test_structure`
+  for use by downstream catalogues. Missing or non-finite step, cycle and record
+  IDs follow the same fallback rules. Known integer record IDs retain their precision.
+- Updated the development lockfile to Battery Data Steward 0.7.11.
 
 ## 0.13.0 — 2026-12-13
 
