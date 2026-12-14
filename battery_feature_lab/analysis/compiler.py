@@ -65,10 +65,12 @@ from battery_feature_lab.analysis.writer import (
     write_json,
 )
 from battery_feature_lab.bds_provider import bds_distribution
+from battery_feature_lab.identification import IdentificationSettings, identify
 
 
 def compile_analysis(
-    input_path: Path, config: AnalysisConfig, *, cycle_summary: Path | None = None
+    input_path: Path, config: AnalysisConfig, *, cycle_summary: Path | None = None,
+    programme_settings: IdentificationSettings | None = None,
 ) -> AnalysisResult:
     """Run BDS ingest, tool-backed analysis, validation, and structured export."""
 
@@ -105,6 +107,9 @@ def compile_analysis(
         voltage_column=config.voltage_column,
         temperature_column_name=config.temperature_column,
     )
+    # Optional in-memory view only. Use the same programme detector as standalone
+    # identification. Keep waveform records and the six on-disk artifacts unchanged.
+    programme = identify(frame, programme_settings) if programme_settings is not None else None
     provider_calls.append(
         {
             "provider": handoff.provider,
@@ -578,6 +583,7 @@ def compile_analysis(
         analysis_evidence_path=evidence_path,
         analysis_validation_path=validation_path,
         records=tuple(records),
+        programme=programme,
     )
 
 

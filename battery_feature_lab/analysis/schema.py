@@ -9,6 +9,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from battery_feature_lab.identification import Identification
+
 SCHEMA_VERSION = "bfl.analysis/0.1"
 SUMMARY_SCHEMA_VERSION = "bfl.summary/0.1"
 METADATA_SCHEMA_VERSION = "bfl.metadata/0.1"
@@ -253,6 +255,7 @@ class AnalysisResult:
     analysis_evidence_path: Path
     analysis_validation_path: Path
     records: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    programme: Identification | None = field(default=None, repr=False, compare=False)
 
     @property
     def files(self) -> tuple[Path, ...]:

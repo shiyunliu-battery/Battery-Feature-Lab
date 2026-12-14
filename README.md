@@ -104,6 +104,13 @@ For native formal-BDF input, install `"battery-feature-lab[bdf]==0.13.0"` and us
 `input_adapter="bdf"`. The optional OpenAI notebook client is available through
 `"battery-feature-lab[ai]==0.13.0"`.
 
+### Identify experiment steps without running a full analysis
+
+`bfl.identify(frame)` reads a BDS time series and returns the programme segments, their
+source rows and the basis for the boundaries. Use `bfl.identify_steps` for step proposals
+and `bfl.detect_tests` for evidence under a chosen detector policy. The
+[API examples](docs/api.md#programme-identification) cover standalone and full analysis.
+
 ## Output contract
 
 Every successful run writes exactly six artifacts. The provider report filename depends on the
@@ -159,7 +166,7 @@ metadata.
 
 ## Scientific boundaries
 
-- Operation labels are limited to `constant_current_like`, `constant_voltage_like`, `dynamic_current`, and
+- Waveform mode labels are limited to `constant_current_like`, `constant_voltage_like`, `dynamic_current`, and
   `unmatched`. BFL does not infer a named protocol. Pulse and GITT tests are found from the data in
   `operation.pulse_block` and `operation.gitt` (no fixed pulse duration), not from a segment label.
 - Pulse analysis records, for every charge and discharge pulse, the DC resistance 0.1 s after the step began
