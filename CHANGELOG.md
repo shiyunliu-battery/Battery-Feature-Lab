@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.1 — 2026-12-14
 
 - Fixed the rate of a low-rate run (`operation.low_rate_run`, pseudo-OCV): it is the current of the segment
   that moved most of the run's charge, not of its first segment. A tester may log a sample or two at a few
