@@ -325,6 +325,11 @@ def metric(
     return payload
 
 
+def cycle_key(cycle_id: int | None) -> str:
+    """Stable ID component for whole-recording analyses and individual cycles."""
+    return "all" if cycle_id is None else str(cycle_id)
+
+
 def make_record(
     *,
     record_id: str,

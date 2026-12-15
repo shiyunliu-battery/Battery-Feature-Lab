@@ -31,6 +31,7 @@ from battery_feature_lab.analysis.numerics import (
 from battery_feature_lab.analysis.schema import (
     ANALYSIS_POLICY_VERSION,
     AnalysisConfig,
+    cycle_key,
     make_record,
     metric,
     seconds_label,
@@ -135,7 +136,7 @@ def analyze_rest_and_thermal(
         )
         return [
             _provider_unavailable_record(
-                record_id=f"response.rest_and_thermal:{cycle_id}:unavailable",
+                record_id=f"response.rest_and_thermal:{cycle_key(cycle_id)}:unavailable",
                 record_type="response.rest_and_thermal",
                 cell_id=cell_id,
                 cycle_id=cycle_id,
@@ -170,7 +171,7 @@ def analyze_rest_and_thermal(
         if not segment_rows or not segment_rows.issubset(confirmed_rest_rows):
             records.append(
                 _provider_unavailable_record(
-                    record_id=f"response.rest_and_thermal:{cycle_id}:{segment['segment_index']}",
+                    record_id=f"response.rest_and_thermal:{cycle_key(cycle_id)}:{segment['segment_index']}",
                     record_type="response.rest_and_thermal",
                     cell_id=cell_id,
                     cycle_id=cycle_id,
@@ -413,7 +414,7 @@ def analyze_rest_and_thermal(
 
         records.append(
             make_record(
-                record_id=f"response.rest_and_thermal:{cycle_id}:{segment['segment_index']}",
+                record_id=f"response.rest_and_thermal:{cycle_key(cycle_id)}:{segment['segment_index']}",
                 record_type="response.rest_and_thermal",
                 cell_id=cell_id,
                 cycle_scope=cycle_id,
@@ -424,7 +425,7 @@ def analyze_rest_and_thermal(
                     "next_phase": segment.get("next_phase"),
                     "pyprobe_rest_filter_confirmed": True,
                     "preceding_segment_id": (
-                        f"operation.phase_segment:{cycle_id}:{previous_segment['segment_index']}"
+                        f"operation.phase_segment:{cycle_key(cycle_id)}:{previous_segment['segment_index']}"
                         if previous_segment
                         else None
                     ),
@@ -481,7 +482,7 @@ def analyze_rest_and_thermal(
     if not records:
         records.append(
             _provider_unavailable_record(
-                record_id=f"response.rest_and_thermal:{cycle_id}:unavailable",
+                record_id=f"response.rest_and_thermal:{cycle_key(cycle_id)}:unavailable",
                 record_type="response.rest_and_thermal",
                 cell_id=cell_id,
                 cycle_id=cycle_id,
@@ -575,7 +576,7 @@ def analyze_ica_dva(
         reason = "no_structurally_complete_representative_cycle"
         return [
             _provider_unavailable_record(
-                record_id=f"response.{kind}_curve:None:unavailable",
+                record_id=f"response.{kind}_curve:{cycle_key(None)}:unavailable",
                 record_type=f"response.{kind}_curve",
                 cell_id=cell_id,
                 cycle_id=None,
@@ -603,7 +604,7 @@ def analyze_ica_dva(
         reasons = _diagnostic_ineligibility(sub, py_sub, reference_capacity, config=config)
         for kind in ("ica", "dva"):
             record_type = f"response.{kind}_curve"
-            record_id = f"{record_type}:{cycle_id}:{segment['phase']}"
+            record_id = f"{record_type}:{cycle_key(cycle_id)}:{segment['phase']}"
             if reasons:
                 records.append(
                     _provider_unavailable_record(
@@ -774,7 +775,7 @@ def analyze_ica_dva(
         for kind in ("ica", "dva"):
             records.append(
                 _provider_unavailable_record(
-                    record_id=f"response.{kind}_curve:{cycle_id}:unavailable",
+                    record_id=f"response.{kind}_curve:{cycle_key(cycle_id)}:unavailable",
                     record_type=f"response.{kind}_curve",
                     cell_id=cell_id,
                     cycle_id=cycle_id,

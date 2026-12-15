@@ -13,6 +13,7 @@ from battery_feature_lab.analysis.numerics import json_number
 from battery_feature_lab.analysis.schema import (
     ANALYSIS_POLICY_VERSION,
     AnalysisConfig,
+    cycle_key,
     make_record,
     metric,
 )
@@ -396,7 +397,7 @@ def analyze_capacity_aligned_profile(
             reasons.append("no_temporally_adjacent_charge_discharge_pair")
         reasons = sorted(set(reasons)) or ["no_capacity_aligned_pair"]
         return make_record(
-            record_id=f"response.capacity_aligned_profile:{cycle_id}",
+            record_id=f"response.capacity_aligned_profile:{cycle_key(cycle_id)}",
             record_type="response.capacity_aligned_profile",
             cell_id=cell_id,
             cycle_scope=cycle_id,
@@ -492,7 +493,7 @@ def analyze_capacity_aligned_profile(
         np.sum(0.5 * (delta_voltage[1:] + delta_voltage[:-1]) * np.diff(grid))
     )
     return make_record(
-        record_id=f"response.capacity_aligned_profile:{cycle_id}",
+        record_id=f"response.capacity_aligned_profile:{cycle_key(cycle_id)}",
         record_type="response.capacity_aligned_profile",
         cell_id=cell_id,
         cycle_scope=cycle_id,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.2 — Unreleased
+
+- Analysis record IDs and links use `all` for a null cycle scope, including
+  unavailable records. Numbered cycles (including zero) and the JSON
+  `cycle_scope` value are unchanged. Regenerate evidence and downstream
+  references together. Do not mix IDs from different runs.
+
 ## 0.14.1 — 2026-12-14
 
 - Fixed the rate of a low-rate run (`operation.low_rate_run`, pseudo-OCV): it is the current of the segment

@@ -18,6 +18,7 @@ from battery_feature_lab.analysis.numerics import (
 from battery_feature_lab.analysis.schema import (
     ANALYSIS_POLICY_VERSION,
     AnalysisConfig,
+    cycle_key,
     make_record,
     metric,
     seconds_label,
@@ -93,7 +94,7 @@ def analyze_directional_energy(
         selected["record_index"].to_numpy() if "record_index" in selected.columns else rows
     )
     return make_record(
-        record_id=f"response.directional_energy_summary:{cycle_id}",
+        record_id=f"response.directional_energy_summary:{cycle_key(cycle_id)}",
         record_type="response.directional_energy_summary",
         cell_id=cell_id,
         cycle_scope=cycle_id,
@@ -344,7 +345,7 @@ def analyze_relaxation_summary(
     has_individual_response = bool(rests)
 
     return make_record(
-        record_id=f"response.relaxation_signature:{cycle_id}",
+        record_id=f"response.relaxation_signature:{cycle_key(cycle_id)}",
         record_type="response.relaxation_signature",
         cell_id=cell_id,
         cycle_scope=cycle_id,
@@ -486,7 +487,7 @@ def _unavailable_directional_record(
     cell_id: str, cycle_id: int | None, reason: str
 ) -> dict[str, Any]:
     return make_record(
-        record_id=f"response.directional_energy_summary:{cycle_id}",
+        record_id=f"response.directional_energy_summary:{cycle_key(cycle_id)}",
         record_type="response.directional_energy_summary",
         cell_id=cell_id,
         cycle_scope=cycle_id,

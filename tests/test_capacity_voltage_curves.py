@@ -64,6 +64,17 @@ def test_simplification_keeps_a_line_as_two_points_and_respects_the_bound() -> N
         assert kept[0] == 0 and kept[-1] == len(x) - 1
 
 
+def test_unscoped_curve_ids_link_to_their_segment_independent_of_record_order() -> None:
+    curves, segments = _curves(_frame())
+    by_id = {s["record_id"]: s for s in reversed(segments)}
+    for curve in curves:
+        assert curve["cycle_scope"] is None
+        assert curve["record_id"].startswith("response.capacity_voltage_curve:all:")
+        ref = curve["attributes"]["phase_segment_record_id"]
+        assert ref.startswith("operation.phase_segment:all:")
+        assert by_id[ref]["source_intervals"] == curve["source_intervals"]
+
+
 def test_one_sample_per_capacity_value_the_last() -> None:
     time = np.array([0.0, 10.0, 10.0, 20.0])  # a repeated time stamp adds no capacity
     q, v, total = capacity_voltage_samples(time, np.full(4, -1.0), np.array([3.9, 3.8, 3.7, 3.6]))
