@@ -404,6 +404,40 @@ def _group_by_duration(items: list[dict[str, Any]], rel_tol: float, dt_factor: f
     return groups
 
 
+def rise_to_plateau(
+    current: np.ndarray, t: np.ndarray, start: int, end: int, tolerance: float
+) -> tuple[int, float]:
+    """The samples at the start of a step whose current is still rising to the step's plateau, and how long
+    they last (from the step's first sample to its first sample on the plateau).
+
+    The plateau is the median current of the second half of the step, without its last sample. A rising
+    sample has the plateau's sign (or none), is short of the plateau by more than ``tolerance`` of it, and does
+    not fall back by more than that from the sample before it. A step whose current falls towards its end (a
+    constant-voltage taper) has no rise: its first samples are above the plateau, not below it.
+    """
+
+    i = current[start:end]
+    n = i.size
+    if n < 5:
+        return 0, 0.0
+    plateau = float(np.nanmedian(i[n // 2 : n - 1]))
+    if not np.isfinite(plateau) or plateau == 0.0:
+        return 0, 0.0
+    along = i * np.sign(plateau)
+    level = abs(plateau)
+    k = 0
+    while (
+        k < n
+        and np.isfinite(along[k])
+        and -tolerance * level <= along[k] < (1.0 - tolerance) * level
+        and (k == 0 or along[k] >= along[k - 1] - tolerance * level)
+    ):
+        k += 1
+    if k == 0 or k >= n:
+        return 0, 0.0
+    return k, float(t[start + k] - t[start])
+
+
 def find_pulses(
     signal: dict[str, Any],
     reference_capacity_ah: float | None,
@@ -421,6 +455,8 @@ def find_pulses(
     min_samples = int(config.policy("pulse_min_samples"))
     min_group = int(config.policy("pulse_min_group_size"))
     duration_tol = config.policy("pulse_duration_relative_tolerance")
+    rise_tol = config.policy("pulse_rise_tolerance")
+    rise_max = config.policy("pulse_rise_max_fraction")
     candidates: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
     for index, seg in enumerate(segs):
@@ -450,8 +486,18 @@ def find_pulses(
             reasons.append("current_plateau_disagrees_with_pulse_direction")
         if seg["has_time_gap"]:
             reasons.append("time_gap_inside_the_step")
-        if not np.isfinite(seg["current_cv"]) or seg["current_cv"] > plateau_cv_max:
-            reasons.append("current_not_constant")
+        # A step whose current rises to its plateau is judged on the plateau that follows the rise.
+        plateau, plateau_cv = seg["current_a"], seg["current_cv"]
+        rise, rise_s = rise_to_plateau(signal["i"], signal["t"], seg["start"], seg["end"], rise_tol)
+        settled = signal["i"][seg["start"] + rise : seg["end"] - 1] if rise else None
+        if rise and (rise_s > rise_max * seg["duration_s"] or settled.size < min_samples):
+            reasons.append("current_reaches_plateau_too_late")
+        else:
+            if rise:
+                plateau = float(np.nanmedian(settled))
+                plateau_cv = float(np.nanstd(settled) / max(abs(plateau), 1e-12))
+            if not np.isfinite(plateau_cv) or plateau_cv > plateau_cv_max:
+                reasons.append("current_not_constant")
         rest_dt = before["duration_s"] / max(before["samples"], 1)
         if before["duration_s"] < max(1.0, 2.0 * rest_dt):
             reasons.append("rest_before_too_short")
@@ -461,7 +507,9 @@ def find_pulses(
             "segment": index,
             "direction": seg["phase"],
             "duration_s": seg["duration_s"],
-            "current_a": seg["current_a"],
+            "current_a": plateau,
+            "rise_samples": rise,
+            "rise_s": rise_s,
             "q_abs_ah": seg["q_abs_ah"],
             "dt_s": seg["duration_s"] / max(seg["samples"], 1),
             "rest_before_s": before["duration_s"],

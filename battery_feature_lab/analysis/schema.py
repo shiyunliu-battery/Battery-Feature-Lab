@@ -82,6 +82,11 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "pulse_duration_relative_tolerance": 0.1,
     "pulse_block_gap_capacity_fraction": 0.3,
     "pulse_time_gap_factor": 5.0,
+    # A pulse may open with samples whose current is still rising to its plateau (a cycler whose current, or whose
+    # reading of it, takes time to settle). A sample is on the plateau within this fraction of the plateau current,
+    # and the rise may take at most this fraction of the step.
+    "pulse_rise_tolerance": 0.05,
+    "pulse_rise_max_fraction": 0.5,
     "gitt_step_capacity_fraction_min": 0.005,
     "gitt_step_capacity_fraction_max": 0.25,
     "gitt_rest_to_step_ratio_min": 0.5,
@@ -173,6 +178,8 @@ class AnalysisConfig:
             "metadata_finite_coverage_warning_min",
             "metadata_quantization_unique_fraction_max",
             "dcir_plateau_tolerance",
+            "pulse_rise_tolerance",
+            "pulse_rise_max_fraction",
         )
         for fraction_name in unit_interval_names:
             if policy[fraction_name] > 1:
