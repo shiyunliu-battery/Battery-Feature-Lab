@@ -316,6 +316,10 @@ def _pulse_resistance_records(
                 "pulse": number,
                 "pulse_block_record_id": f"operation.pulse_block:{block_number}",
                 "direction": pulse["direction"],
+                # The DCIR source interval includes the preceding rest. Keep the pulse itself addressable.
+                "pulse_start_row": segs[pulse["segment"]]["source_interval"]["start_row"],
+                "rise_samples": pulse["rise_samples"],
+                "rise_s": pulse["rise_s"],
                 "current_a": float(pulse["current_a"]),
                 "duration_s": float(pulse["duration_s"]),
                 "termination": pulse["termination"],
