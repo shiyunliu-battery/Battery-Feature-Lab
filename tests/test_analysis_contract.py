@@ -172,6 +172,7 @@ def test_analyze_writes_index_metadata_evidence_and_calls_pyprobe(
         item["record_id"] for records in results["dimensions"].values() for item in records
     }
     evidence_ids = {item["record_id"] for item in evidence["records"]}
+    assert all('None' not in rid.split(':') for rid in evidence_ids)
     assert indexed_ids <= evidence_ids
     assert sum(results["retrieval"]["record_type_counts"].values()) == len(evidence["records"])
     window_index = next(

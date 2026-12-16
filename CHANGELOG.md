@@ -1,17 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.14.2 — 2026-12-16
 
-- A pulse whose current rises to its plateau over its first samples is now a pulse candidate, judged on the plateau
-  after the rise. Until now the coefficient of variation was taken over the whole step, so the 10 s discharge pulses
-  of an Arbin HPPC on an LG HG2 cell (HVES Battery Testing Consortium), whose recorded current reads -1.7 A at
-  0.25 s and reaches 95 % of its -9.1 A (or -18.3 A) plateau at 3.5 s, were all rejected as `current_not_constant` (CV 0.15), and the file's
-  pulse blocks held its charge pulses only. The rise may last at most half the step
-  (`pulse_rise_max_fraction`, `current_reaches_plateau_too_late` otherwise); a sample is on the plateau within
-  `pulse_rise_tolerance` (5 %) of it. A current that falls to the end of a step (a constant-voltage taper) is not a
-  rise and is still rejected. Pulses carry `rise_samples` and `rise_s`, and their current is the plateau's after the
-  rise; pulse blocks carry `pulses_with_current_rise` and `longest_current_rise_s`. The 0.1 s DC resistance is
-  unchanged: where the current at 0.1 s is not on the plateau it is not computable.
+- Pulse detection checks current stability on the plateau after an initial rise.
+  The rise can take up to half the step by default. This recovers the 27 rising
+  discharge pulses in the LG HG2 Arbin recording. The 0.1 s resistance still
+  requires the current to have reached the plateau by 0.1 s. Pulses report
+  `rise_samples` and `rise_s`. Blocks report `pulses_with_current_rise` and
+  `longest_current_rise_s`.
+- The formal BDF adapter preserves extra source columns and metadata sidecars
+  with readers that support them. It rejects backwards elapsed time.
+
+- Rest evidence includes `attributes.end_window_record_ranges`, the inclusive
+  source records selected for the final voltage drift after filtering non-finite
+  samples and retaining the last sample at each test time.
+
+- Analysis record IDs and links use `all` for a null cycle scope, including
+  unavailable records. Numbered cycles (including zero) and the JSON
+  `cycle_scope` value are unchanged. Regenerate evidence and downstream
+  references together. Do not mix IDs from different runs.
 
 ## 0.14.1 — 2026-12-14
 

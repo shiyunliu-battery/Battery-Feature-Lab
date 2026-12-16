@@ -31,6 +31,7 @@ from battery_feature_lab.analysis.numerics import (
 from battery_feature_lab.analysis.schema import (
     ANALYSIS_POLICY_VERSION,
     AnalysisConfig,
+    cycle_key,
     make_record,
     metric,
     seconds_label,
@@ -135,7 +136,7 @@ def analyze_rest_and_thermal(
         )
         return [
             _provider_unavailable_record(
-                record_id=f"response.rest_and_thermal:{cycle_id}:unavailable",
+                record_id=f"response.rest_and_thermal:{cycle_key(cycle_id)}:unavailable",
                 record_type="response.rest_and_thermal",
                 cell_id=cell_id,
                 cycle_id=cycle_id,
@@ -170,7 +171,7 @@ def analyze_rest_and_thermal(
         if not segment_rows or not segment_rows.issubset(confirmed_rest_rows):
             records.append(
                 _provider_unavailable_record(
-                    record_id=f"response.rest_and_thermal:{cycle_id}:{segment['segment_index']}",
+                    record_id=f"response.rest_and_thermal:{cycle_key(cycle_id)}:{segment['segment_index']}",
                     record_type="response.rest_and_thermal",
                     cell_id=cell_id,
                     cycle_id=cycle_id,
@@ -244,16 +245,18 @@ def analyze_rest_and_thermal(
             "V",
             reason=None if len(finite_previous_voltage) else "no_preceding_charge_or_discharge_voltage",
         )
-        drift, drift_samples, drift_span = _end_drift(
+        drift, drift_indices, drift_span = _end_drift(
             finite_time, finite_values, window_s=end_window_s, min_samples=end_window_min_samples
         )
+        record_column = "record_index" if "record_index" in sub.columns else "_source_row"
+        drift_records = sub[record_column].to_numpy()[finite_voltage][drift_indices]
         metrics["end_drift_rate"] = metric(
             drift,
             "V/h",
             status="ok" if drift is not None else "not_computable",
             reason=None if drift is not None else "fewer_than_minimum_samples_in_end_window",
         )
-        metrics["end_window_sample_count"] = metric(drift_samples, "1")
+        metrics["end_window_sample_count"] = metric(len(drift_indices), "1")
         metrics["end_window_span"] = metric(drift_span, "s")
         uncounted, pauses = _uncounted_wall_time(sub, wall_column, threshold_s=clock_threshold)
         metrics["uncounted_wall_time"] = metric(
@@ -413,7 +416,7 @@ def analyze_rest_and_thermal(
 
         records.append(
             make_record(
-                record_id=f"response.rest_and_thermal:{cycle_id}:{segment['segment_index']}",
+                record_id=f"response.rest_and_thermal:{cycle_key(cycle_id)}:{segment['segment_index']}",
                 record_type="response.rest_and_thermal",
                 cell_id=cell_id,
                 cycle_scope=cycle_id,
@@ -423,8 +426,9 @@ def analyze_rest_and_thermal(
                     "previous_phase": segment.get("previous_phase"),
                     "next_phase": segment.get("next_phase"),
                     "pyprobe_rest_filter_confirmed": True,
+                    "end_window_record_ranges": _record_ranges(drift_records),
                     "preceding_segment_id": (
-                        f"operation.phase_segment:{cycle_id}:{previous_segment['segment_index']}"
+                        f"operation.phase_segment:{cycle_key(cycle_id)}:{previous_segment['segment_index']}"
                         if previous_segment
                         else None
                     ),
@@ -481,7 +485,7 @@ def analyze_rest_and_thermal(
     if not records:
         records.append(
             _provider_unavailable_record(
-                record_id=f"response.rest_and_thermal:{cycle_id}:unavailable",
+                record_id=f"response.rest_and_thermal:{cycle_key(cycle_id)}:unavailable",
                 record_type="response.rest_and_thermal",
                 cell_id=cell_id,
                 cycle_id=cycle_id,
@@ -519,25 +523,35 @@ def _clock_divergence_threshold(
     return threshold, resolution
 
 
+def _record_ranges(numbers: np.ndarray) -> list[list[int]]:
+    """Inclusive runs of the actual source records, preserving holes after filtering."""
+    if not len(numbers):
+        return []
+    ordered = np.sort(numbers)
+    runs = np.split(ordered, np.flatnonzero(np.diff(ordered) != 1) + 1)
+    return [[int(run[0]), int(run[-1])] for run in runs]
+
+
 def _end_drift(
     time: np.ndarray, voltage: np.ndarray, *, window_s: float, min_samples: int
-) -> tuple[float | None, int, float]:
-    """Least-squares voltage slope (V/h) over the final window of a rest, on the test clock."""
+) -> tuple[float | None, np.ndarray, float]:
+    """Return the voltage slope (V/h), selected input indices and test-clock span."""
 
     if len(time) == 0:
-        return None, 0, 0.0
+        return None, np.empty(0, dtype=int), 0.0
     # one sample per time stamp: the last recorded value at a duplicated time
     order = np.argsort(time, kind="stable")
     t, v = time[order], voltage[order]
     keep = np.r_[t[1:] != t[:-1], True]
     t, v = t[keep], v[keep]
     window = t >= t[-1] - window_s
+    indices = order[keep][window]
     tw, vw = t[window], v[window]
     span = float(tw[-1] - tw[0]) if len(tw) else 0.0
     if len(tw) < min_samples or span <= 0:
-        return None, len(tw), span
+        return None, indices, span
     slope = float(np.polyfit((tw - tw[0]) / 3600.0, vw, 1)[0])
-    return json_number(slope), len(tw), span
+    return json_number(slope), indices, span
 
 
 def _uncounted_wall_time(
@@ -575,7 +589,7 @@ def analyze_ica_dva(
         reason = "no_structurally_complete_representative_cycle"
         return [
             _provider_unavailable_record(
-                record_id=f"response.{kind}_curve:None:unavailable",
+                record_id=f"response.{kind}_curve:{cycle_key(None)}:unavailable",
                 record_type=f"response.{kind}_curve",
                 cell_id=cell_id,
                 cycle_id=None,
@@ -603,7 +617,7 @@ def analyze_ica_dva(
         reasons = _diagnostic_ineligibility(sub, py_sub, reference_capacity, config=config)
         for kind in ("ica", "dva"):
             record_type = f"response.{kind}_curve"
-            record_id = f"{record_type}:{cycle_id}:{segment['phase']}"
+            record_id = f"{record_type}:{cycle_key(cycle_id)}:{segment['phase']}"
             if reasons:
                 records.append(
                     _provider_unavailable_record(
@@ -774,7 +788,7 @@ def analyze_ica_dva(
         for kind in ("ica", "dva"):
             records.append(
                 _provider_unavailable_record(
-                    record_id=f"response.{kind}_curve:{cycle_id}:unavailable",
+                    record_id=f"response.{kind}_curve:{cycle_key(cycle_id)}:unavailable",
                     record_type=f"response.{kind}_curve",
                     cell_id=cell_id,
                     cycle_id=cycle_id,
