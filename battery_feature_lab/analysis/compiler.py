@@ -8,6 +8,7 @@ import json
 import platform
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import bds
@@ -87,6 +88,38 @@ def compile_analysis(
         "bdf_validation_report.json" if selected_adapter == "bdf" else "bds_conversion_report.json"
     )
     _prepare_output_directory(output_dir, report_filename)
+    with TemporaryDirectory(dir=output_dir) as staging:
+        directory = Path(staging)
+        result = _compile_into(source, config, cycle_summary, programme_settings, selected_adapter, directory)
+        # Publish only after validation. Keep the previous set recoverable until all replacements succeed.
+        backup = directory / "previous"
+        backup.mkdir()
+        published = []
+        sidecar = "normalized_data.bdf.parquet.conversion-report.json"
+        names = [path.name for path in result.files]
+        if selected_adapter == "bds":
+            names.insert(0, sidecar)
+        try:
+            for name in names:
+                target = output_dir / name
+                if target.exists():
+                    target.replace(backup / name)
+                if (directory / name).is_file():
+                    (directory / name).replace(target)
+                    published.append(target)
+        except OSError:
+            for target in published:
+                target.unlink()
+            for path in backup.iterdir():
+                path.replace(output_dir / path.name)
+            raise
+    return result
+
+
+def _compile_into(
+    source: Path, config: AnalysisConfig, cycle_summary: Path | None,
+    programme_settings: IdentificationSettings | None, selected_adapter: str, output_dir: Path,
+) -> AnalysisResult:
     normalized_path = output_dir / "normalized_data.bdf.parquet"
     metadata_path = output_dir / "analysis_metadata.json"
     results_path = output_dir / "analysis_results.json"
@@ -575,14 +608,15 @@ def compile_analysis(
     if validation_errors:
         raise ValueError("analysis_validation.json schema errors: " + "; ".join(validation_errors))
     write_json(validation_path, validation_payload)
+    destination = config.output_dir.expanduser().resolve()
     return AnalysisResult(
-        output_dir=output_dir,
-        normalized_data_path=normalized_path,
-        input_report_path=report_path,
-        analysis_results_path=results_path,
-        analysis_metadata_path=metadata_path,
-        analysis_evidence_path=evidence_path,
-        analysis_validation_path=validation_path,
+        output_dir=destination,
+        normalized_data_path=destination / normalized_path.name,
+        input_report_path=destination / report_path.name,
+        analysis_results_path=destination / results_path.name,
+        analysis_metadata_path=destination / metadata_path.name,
+        analysis_evidence_path=destination / evidence_path.name,
+        analysis_validation_path=destination / validation_path.name,
         records=tuple(records),
         programme=programme,
     )
@@ -630,7 +664,8 @@ def _prepare_output_directory(output_dir: Path, report_filename: str) -> None:
     if report_filename == "bds_conversion_report.json":
         expected.add("normalized_data.bdf.parquet.conversion-report.json")
     if output_dir.exists():
-        extras = sorted(path.name for path in output_dir.iterdir() if path.name not in expected)
+        extras = sorted(path.name for path in output_dir.iterdir()
+                        if path.name not in expected or not path.is_file() or path.is_symlink())
         if extras:
             raise FileExistsError(
                 "output_dir contains files outside this run contract; choose a clean directory: "

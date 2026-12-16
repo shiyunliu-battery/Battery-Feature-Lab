@@ -113,8 +113,10 @@ and `bfl.detect_tests` for evidence under a chosen detector policy. The
 
 ## Output contract
 
-Every successful run writes exactly six artifacts. The provider report filename depends on the
-selected input adapter.
+Each successful run returns six artifacts. BDS may also write a duplicate conversion report beside
+the Parquet file. BFL verifies that copy and removes it when a replacement run has none. Reruns
+stage and validate the new files before replacing the previous output. Use a separate directory
+for each concurrent writer. The provider report filename depends on the selected input adapter.
 
 ```text
 normalized_data.bdf.parquet

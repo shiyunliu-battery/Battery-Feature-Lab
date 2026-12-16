@@ -9,7 +9,6 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 import bds
@@ -19,7 +18,7 @@ import pyprobe
 from pyprobe.filters import Experiment
 
 from battery_feature_lab.analysis.numerics import integrate_previous, reported_delta
-from battery_feature_lab.analysis.writer import artifact_reference
+from battery_feature_lab.analysis.writer import artifact_reference, sha256_file
 from battery_feature_lab.bds_provider import bds_distribution
 
 _BDF_TO_CANONICAL = {
@@ -89,17 +88,12 @@ def prepare_input_handoff(
     selected = detect_input_adapter(input_path) if input_adapter == "auto" else input_adapter
     if selected == "bds":
         report_path = output_dir / "bds_conversion_report.json"
-        with TemporaryDirectory(dir=output_dir) as directory:
-            staged_data = Path(directory) / normalized_path.name
-            staged_report = Path(directory) / report_path.name
-            frame, report = convert_with_bds(input_path, staged_data, staged_report)
-            payload = report_dict(report)
-            conformance = _validate_bds_partial_handoff(frame, payload)
-            staged_data.replace(normalized_path)
-            staged_report.replace(report_path)
-            sidecar = staged_data.with_name(staged_data.name + ".conversion-report.json")
-            if sidecar.is_file():
-                sidecar.replace(normalized_path.with_name(sidecar.name))
+        frame, report = convert_with_bds(input_path, normalized_path, report_path)
+        payload = report_dict(report)
+        conformance = _validate_bds_partial_handoff(frame, payload)
+        sidecar = normalized_path.with_suffix(normalized_path.suffix + ".conversion-report.json")
+        if sidecar.is_file() and json.loads(sidecar.read_text(encoding="utf-8")) != payload:
+            raise ValueError("BDS sidecar differs from the conversion report")
         return InputHandoff(
             frame=frame,
             adapter="bds",
@@ -113,8 +107,19 @@ def prepare_input_handoff(
         )
     if selected == "bdf":
         source_report = input_path.with_suffix(input_path.suffix + ".conversion-report.json")
-        if input_path.name == "normalized_data.bdf.parquet" and not source_report.is_file():
-            source_report = input_path.with_name("bds_conversion_report.json")
+        if input_path.name == "normalized_data.bdf.parquet":
+            primary = input_path.with_name("bds_conversion_report.json")
+            manifest = input_path.with_name("analysis_validation.json")
+            if primary.is_file():
+                if source_report.is_file() and json.loads(source_report.read_bytes()) != json.loads(primary.read_bytes()):
+                    raise ValueError("conflicting conversion reports for normalized data")
+                source_report = primary
+            if manifest.is_file():
+                artifacts = json.loads(manifest.read_bytes()).get("artifacts", {})
+                for path in (input_path, primary):
+                    digest = artifacts.get(path.name, {}).get("sha256")
+                    if digest and (not path.is_file() or sha256_file(path) != digest):
+                        raise ValueError(f"{path.name} does not match analysis_validation.json")
         if source_report.is_file():
             _require_charge_positive_current(json.loads(source_report.read_text(encoding="utf-8")))
         report_path = output_dir / "bdf_validation_report.json"
