@@ -165,3 +165,74 @@ def test_full_analysis_exposes_the_same_optional_view_without_changing_evidence(
     assert [s.as_json() for s in full.programme.segments] == [
         s.as_json() for s in standalone.segments
     ]
+
+
+def test_repeated_pulse_pairs_preserve_tapers_levels_and_soc_changes():
+    def segment(number, current, seconds, voltage, control="CC"):
+        return {
+            "step": number,
+            "mode": "charge" if current > 0 else "discharge" if current else "rest",
+            "control": control,
+            "current_A": current,
+            "v_end": voltage,
+            "rows": [0, 8],
+            "step_time_s": seconds,
+        }
+
+    rows = []
+    for i, amps in enumerate([4.0, 4.01, 8.0, 8.01]):
+        v = 4.1 - i * 0.12
+        rest = segment(30, 0, 40, v, "rest")
+        rows.extend(
+            [
+                rest,
+                segment(31, -amps, 5, v),
+                rest,
+                segment(42, 1 if i else 0.25, 5, v, "CC" if i else "CV"),
+                rest,
+                segment(55, -1, 140 + i, v),
+            ]
+        )
+    steps = {step.number: step for step in bfl.identify_steps(rows)}
+    assert steps[31].segment == {}
+    assert [(v.kind, v.ordinals) for v in steps[31].variants] == [
+        ("pulse_discharge", (1, 2)),
+        ("pulse_discharge", (3, 4)),
+    ]
+    assert steps[42].kind == "pulse_charge"
+    assert [(v.segment["control"], v.ordinals) for v in steps[42].variants] == [
+        ("CV", (1,)),
+        ("CC", (2, 3, 4)),
+    ]
+    assert steps[55].kind == "partial_discharge" and steps[55].soc_adjustment
+
+
+def test_opposite_directions_under_the_same_number_are_separate_proposals():
+    data = frame([1.0] * 4 + [0.0] * 4 + [-1.0] * 4, step_index=[72] * 4 + [73] * 4 + [72] * 4)
+    step = bfl.identify_steps([s.as_json() for s in bfl.identify(data).segments])[0]
+    assert step.kind == "other" and step.segment == {}
+    assert [v.segment["mode"] for v in step.variants] == ["charge", "discharge"]
+
+
+def test_different_timers_at_one_current_are_separate():
+    rows = [{"mode": "rest", "step": 81, "duration_s": 90}]
+    for i, seconds in enumerate((5, 15, 5, 15)):
+        rows.extend(
+            [
+                {
+                    "mode": "discharge",
+                    "step": 82,
+                    "control": "CC",
+                    "current_A": -2,
+                    "step_time_s": seconds,
+                    "v_end": 4 - i * 0.1,
+                    "rows": [0, 4],
+                },
+                rows[0],
+            ]
+        )
+    _, step = bfl.identify_steps(rows)
+    assert [(v.ordinals, v.ending) for v in step.variants] == [
+        ((1, 3), ("time", 5)),
+        ((2, 4), ("time", 15)),
+    ]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
+from statistics import median
 
 PULSE_MAX_S = 60  # a time-ended constant-current step this short is proposed as a pulse
 
@@ -51,7 +52,7 @@ def _how_it_ends(occurrences: list[dict]) -> tuple[str, float] | None:
         whole = Counter(round(c) for c in clocks if abs(c - round(c)) <= 0.01 and round(c) > 0)
         if whole:
             seconds, count = whole.most_common(1)[0]
-            if count >= 0.75 * len(occurrences):
+            if count >= 0.75 * len(occurrences) and max(clocks) <= seconds + 0.01:
                 return "time", float(seconds)
     charges = [abs(o["charge_Ah"]) for o in occurrences if o.get("charge_Ah") is not None]
     if len(charges) == len(occurrences):
@@ -108,21 +109,129 @@ class ProgrammeStep:
     ending: tuple[str, float] | None
     initial_discharge: bool
     transition_limit_s: float = TRANSITION_MAX_S
+    # Within a file, ordinal 1 is the first contiguous run of this step number.
+    ordinals: tuple[int, ...] = ()
+    variants: tuple[ProgrammeStep, ...] = ()
+    soc_adjustment: bool = False
 
 
-def identify_steps(segments: list[dict]) -> list[ProgrammeStep]:
+def _pulse_context(segments: list[dict], repeats: dict) -> tuple[dict, set[tuple[int, int]]]:
+    """Look for rest-bounded pulses and the longer discharge after opposite pulse pairs."""
+    timers = {}
+    for number, group in repeats.items():
+        if len(group) < 2:
+            continue
+        durations = [_elapsed(s) for s in group]
+        ending = _how_it_ends(group)
+        if ending and ending[0] == "time" and ending[1] <= PULSE_MAX_S:
+            timers[number] = [ending] * len(group)  # includes early cuts
+        elif all(durations):
+            # Retain different repeated timer settings even at the same current.
+            typical = median(durations)
+            if 0 < typical <= PULSE_MAX_S and all(
+                abs(t - typical) <= 0.02 * typical for t in durations
+            ):
+                timers[number] = [("time", typical)] * len(group)
+            else:
+                seconds = [round(t) if abs(t - round(t)) <= 0.01 else None for t in durations]
+                counts = Counter(seconds)
+                timers[number] = [
+                    ("time", t) if t and 0 < t <= PULSE_MAX_S and counts[t] >= 2 else None
+                    for t in seconds
+                ]
+    pulses, changes, clocked = {}, set(), set()
+    counts = Counter()
+    directions = set()
+    previous = []
+    for i, seg in enumerate(segments):
+        mode, number = seg.get("mode"), seg.get("step")
+        counts[number] += 1
+        key = number, counts[number]
+        if mode == "rest" or _transition([seg]):
+            continue
+        timer = timers[number][counts[number] - 1] if number in timers else None
+        if (
+            mode in ("charge", "discharge")
+            and timer
+            and 0 < i < len(segments) - 1
+            and segments[i - 1].get("mode") == segments[i + 1].get("mode") == "rest"
+            and (_samples(seg) or 0) >= 3
+        ):
+            pulses[key] = timer
+            directions.add(mode)
+            if seg.get("step_time_s") is not None:
+                clocked.add(key)
+            previous = [*previous[-1:], seg]
+            continue
+        if (
+            len(previous) == 2
+            and previous[0]["mode"] != previous[1]["mode"]
+            and mode == "discharge"
+            and seg.get("control") == "CC"
+            and len(repeats.get(number, [])) > 1
+            and (_elapsed(seg) or 0) > max(_elapsed(s) or 0 for s in previous)
+        ):
+            ends = [s["v_end"] for s in repeats[number] if s.get("v_end") is not None]
+            if ends and max(ends) - min(ends) > 0.02:
+                changes.add(key)
+        previous = []
+    # Without a timer, repeated unipolar loads in separate cycles are ambiguous.
+    # Only use sample-span timing for paired pulses. The full detector is independent.
+    if len(directions) < 2:
+        pulses = {key: pulses[key] for key in clocked}
+    return pulses, changes
+
+
+def _groups(found, pulses, changes, before_charge, tolerance):
+    """Partition repeats by operation and level, keeping original ordinals for the draft."""
+    groups = {}
+    for ordinal, seg in enumerate(found, 1):
+        occurrence = seg.get("step"), ordinal
+        key = (
+            seg.get("mode"),
+            seg.get("control"),
+            pulses.get(occurrence),
+            occurrence in changes,
+            occurrence in before_charge and occurrence not in pulses,
+        )
+        groups.setdefault(key, []).append((ordinal, seg))
+    for (mode, control, pulse, adjustment, initial), rows in groups.items():
+
+        def level(row, control=control, mode=mode):
+            segment = row[1]
+            if mode == "rest":
+                return round(_elapsed(segment) or 0)
+            if control == "CV":
+                return segment.get("voltage_V") or segment.get("v_end") or 0
+            return abs(segment.get("current_A") or 0) if mode in ("charge", "discharge") else 0
+
+        group = []
+        for row in sorted(rows, key=level):
+            if group and level(row) - level(group[0]) > (
+                0.01 if control == "CV" else tolerance * level(group[0])
+            ):
+                yield group, pulse, adjustment, initial
+                group = []
+            group.append(row)
+        yield group, pulse, adjustment, initial
+
+
+def identify_steps(
+    segments: list[dict], *, current_tolerance_rel: float = 0.02
+) -> list[ProgrammeStep]:
     """Group serialized segments by tester step; infer the termination from all repeats.
 
     Step -1 is outside the numbered programme. Without step numbers, consecutive
     like-direction parts form one phase, including a split CC then CV charge.
     A timed pulse proposal alone never establishes a full HPPC test.
     """
-    charged = False
     steps = []
     numbered = any(seg.get("step") is not None for seg in segments)
     if not numbered:
         segments = _phases(segments)
     occurrences: OrderedDict[int, list[dict]] = OrderedDict()
+    charged = False
+    before_charge = set()
     for order, seg in enumerate(segments, start=1):
         number = (
             int(seg["step"])
@@ -133,36 +242,70 @@ def identify_steps(segments: list[dict]) -> list[ProgrammeStep]:
             continue
         if number is not None:
             occurrences.setdefault(number, []).append(seg)
-    final = segments[-1] if segments else None
+            if not charged and seg.get("mode") == "discharge":
+                before_charge.add((number, len(occurrences[number])))
+            if seg.get("mode") == "charge" and not _transition([seg]):
+                charged = True
+    pulses, changes = _pulse_context(segments, occurrences)
     for number, found in occurrences.items():
-        seg = found[0]
-        mode, control = seg.get("mode"), seg.get("control")
-        ending = None
-        initial = False
-        if found[-1] is not final and _transition(found):
-            kind = "transition"
-        elif mode == "rest":
-            kind = "rest"
-        elif control == "CC-CV" and mode == "charge":
-            kind = "cccv_charge"
-        elif control == "CV" and mode == "charge":
-            kind = "cv_charge"
-        elif control == "CC" and mode in ("charge", "discharge"):
-            ending = _how_it_ends(found)
-            if ending and ending[0] == "time" and ending[1] <= PULSE_MAX_S:
+        transition = found[-1] is not segments[-1] and _transition(found)
+        variants = []
+        for group, pulse, adjustment, uncharged in _groups(
+            found, pulses, changes, before_charge, current_tolerance_rel
+        ):
+            # Pick a measured representative near the middle of the level.
+            seg = group[len(group) // 2][1]
+            mode, control = seg.get("mode"), seg.get("control")
+            ending = pulse or (_how_it_ends([s for _, s in group]) if control == "CC" else None)
+            initial = False
+            if transition:
+                kind = "transition"
+            elif mode == "rest":
+                kind = "rest"
+            elif pulse:
                 kind = f"pulse_{mode}"
-            elif ending and mode == "discharge":
-                kind = "partial_discharge"
-            elif mode == "discharge" and not charged:
-                kind, initial = "partial_discharge", True
+            elif control == "CC-CV" and mode == "charge":
+                kind = "cccv_charge"
+            elif control == "CV" and mode == "charge":
+                kind = "cv_charge"
+            elif control == "CC" and mode in ("charge", "discharge"):
+                if adjustment:
+                    kind = "partial_discharge"
+                elif ending and ending[0] == "time" and ending[1] <= PULSE_MAX_S:
+                    kind = f"pulse_{mode}"
+                elif ending and mode == "discharge":
+                    kind = "partial_discharge"
+                elif uncharged:
+                    kind, initial = "partial_discharge", True
+                else:
+                    kind = f"cc_{mode}"
             else:
-                kind = f"cc_{mode}"
-        else:
-            kind = "other"
-        charged |= kind in ("cc_charge", "cv_charge", "cccv_charge")
-        steps.append(
-            ProgrammeStep(
-                number, seg, kind, len(found), _samples(seg), _elapsed(seg), ending, initial
+                kind = "other"
+            ordinals = tuple(sorted(i for i, _ in group))
+            variants.append(
+                ProgrammeStep(
+                    number,
+                    seg,
+                    kind,
+                    len(group),
+                    _samples(seg),
+                    _elapsed(seg),
+                    ending,
+                    initial,
+                    ordinals=ordinals,
+                    soc_adjustment=adjustment,
+                )
             )
-        )
+        variants.sort(key=lambda v: v.ordinals[0])
+        if len(variants) == 1:
+            steps.append(variants[0])
+        else:
+            # A consumer that cannot represent variants must never receive a single setpoint.
+            kinds = {v.kind for v in variants}
+            kind = variants[0].kind if len(kinds) == 1 else "other"
+            steps.append(
+                ProgrammeStep(
+                    number, {}, kind, len(found), None, None, None, False, variants=tuple(variants)
+                )
+            )
     return steps
