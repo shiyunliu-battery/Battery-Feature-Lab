@@ -24,6 +24,7 @@ from battery_feature_lab.analysis.schema import (
     ANALYSIS_POLICY_VERSION,
     DEFAULT_ANALYSIS_POLICY,
     AnalysisConfig,
+    cycle_key,
     make_record,
     metric,
 )
@@ -89,7 +90,7 @@ def analyze_operation(
             flags.append("pyprobe_phase_filter_unavailable_for_qa")
         records.append(
             make_record(
-                record_id=f"operation.phase_segment:{cycle_id}:{segment['segment_index']}",
+                record_id=f"operation.phase_segment:{cycle_key(cycle_id)}:{segment['segment_index']}",
                 record_type="operation.phase_segment",
                 cell_id=cell_id,
                 cycle_scope=cycle_id,
@@ -151,7 +152,7 @@ def analyze_operation(
         segment["mode"] = mode
         records.append(
             make_record(
-                record_id=f"operation.mode_segment:{cycle_id}:{segment['segment_index']}",
+                record_id=f"operation.mode_segment:{cycle_key(cycle_id)}:{segment['segment_index']}",
                 record_type="operation.mode_segment",
                 cell_id=cell_id,
                 cycle_scope=cycle_id,
@@ -933,8 +934,8 @@ def _window_summary_record(
             "phase": phase["phase"],
             "mode": mode_record["attributes"]["mode"],
             "duration_s": phase["duration_s"],
-            "phase_record_id": f"operation.phase_segment:{cycle_id}:{phase['segment_index']}",
-            "mode_record_id": f"operation.mode_segment:{cycle_id}:{phase['segment_index']}",
+            "phase_record_id": f"operation.phase_segment:{cycle_key(cycle_id)}:{phase['segment_index']}",
+            "mode_record_id": f"operation.mode_segment:{cycle_key(cycle_id)}:{phase['segment_index']}",
         }
         for phase, mode_record in zip(phases, mode_records, strict=True)
     ]
@@ -1022,7 +1023,7 @@ def _window_summary_record(
             "1",
         )
     return make_record(
-        record_id=f"operation.window_summary:{cycle_id}",
+        record_id=f"operation.window_summary:{cycle_key(cycle_id)}",
         record_type="operation.window_summary",
         cell_id=cell_id,
         cycle_scope=cycle_id,
@@ -1187,7 +1188,7 @@ def _exposure_record(
     rows = frame["_source_row"].to_numpy()
     source_records = frame["record_index"].to_numpy() if "record_index" in frame.columns else rows
     return make_record(
-        record_id=f"operation.exposure_summary:{cycle_id}",
+        record_id=f"operation.exposure_summary:{cycle_key(cycle_id)}",
         record_type="operation.exposure_summary",
         cell_id=cell_id,
         cycle_scope=cycle_id,

@@ -51,6 +51,7 @@ from battery_feature_lab.analysis.schema import (
     VALIDATION_SCHEMA_VERSION,
     AnalysisConfig,
     AnalysisResult,
+    cycle_key,
     make_record,
     metric,
     seconds_label,
@@ -673,7 +674,7 @@ def _missing_channel_record(
     """Create a stable typed record when a feature lacks a required channel."""
 
     return make_record(
-        record_id=f"{record_type}:None:unavailable",
+        record_id=f"{record_type}:{cycle_key(None)}:unavailable",
         record_type=record_type,
         cell_id=cell_id,
         cycle_scope=None,

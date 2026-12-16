@@ -24,6 +24,7 @@ from battery_feature_lab._version import PROVIDER_VERSION
 from battery_feature_lab.analysis.schema import (
     ANALYSIS_POLICY_VERSION,
     AnalysisConfig,
+    cycle_key,
     make_record,
     metric,
 )
@@ -124,7 +125,7 @@ def analyze_capacity_voltage_curves(
         computable = not reasons
         records.append(
             make_record(
-                record_id=f"response.capacity_voltage_curve:{cycle_id}:{segment['segment_index']}",
+                record_id=f"response.capacity_voltage_curve:{cycle_key(cycle_id)}:{segment['segment_index']}",
                 record_type="response.capacity_voltage_curve",
                 cell_id=cell_id,
                 cycle_scope=cycle_id,
@@ -132,7 +133,7 @@ def analyze_capacity_voltage_curves(
                 attributes={
                     "phase": segment["phase"],
                     "source_step_index": segment.get("source_step_index"),
-                    "phase_segment_record_id": f"operation.phase_segment:{cycle_id}:{segment['segment_index']}",
+                    "phase_segment_record_id": f"operation.phase_segment:{cycle_key(cycle_id)}:{segment['segment_index']}",
                     "capacity_axis": "capacity moved since the first record of the segment (Ah); not a state of charge",
                 },
                 metrics={
