@@ -20,7 +20,7 @@ from pyprobe.filters import Experiment
 from battery_feature_lab.analysis.numerics import integrate_previous, reported_delta
 from battery_feature_lab.analysis.writer import artifact_reference, sha256_file
 from battery_feature_lab.bds_provider import bds_distribution
-from battery_feature_lab.timing import step_support
+from battery_feature_lab.timing import step_areas, step_support
 
 _BDF_TO_CANONICAL = {
     "Test Time / s": "test_time_s",
@@ -756,13 +756,14 @@ def _net_capacity(
             flags.append("reported_capacity_columns_have_missing_values")
         flags.extend(charge_flags + discharge_flags)
 
-    edges, _ = step_support(frame)
+    edges, clocks = step_support(frame)
     # Net capacity is sampled at the actual timestamps. Split each gap at
     # the next step origin, including a delayed first reading only once.
     amps = np.where(np.isfinite(current), current, 0.0)
     head = amps * (time - edges[:-1])
     increments = head.copy()
-    increments[1:] += amps[:-1] * np.maximum(edges[1:-1] - time[:-1], 0)
+    areas = step_areas(time, amps, np.maximum(np.diff(edges), 0), clocks, current)
+    increments[1:] += areas[:-1] - head[:-1]
     increments /= 3600.0
     integrated, interval = integrate_previous(
         time,
@@ -775,5 +776,5 @@ def _net_capacity(
         flags.append("capacity_not_computable")
     if interval.sampling_interval_outlier_count:
         flags.append("capacity_includes_sampling_interval_outlier")
-    method = "step_clock_zoh" if np.any(edges[:-1] != time) else "zoh_previous_v1"
+    method = "step_clock_trapezoid" if any(v is not None for v in clocks.values()) else "zoh_previous_v1"
     return np.cumsum(increments), method, sorted(set(flags))

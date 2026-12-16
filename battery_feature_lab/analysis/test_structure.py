@@ -24,6 +24,7 @@ import polars as pl
 from battery_feature_lab.analysis.operation import _phase_segments
 from battery_feature_lab.analysis.response import _end_drift
 from battery_feature_lab.analysis.schema import AnalysisConfig
+from battery_feature_lab.timing import step_areas, step_support
 
 WEPPNER_HUGGINS = "https://doi.org/10.1149/1.2133112"
 PYPROBE = (
@@ -74,9 +75,10 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
             if usual.size:
                 dt[end - 1] = min(dt[end - 1], float(np.median(usual)))
         dt[first] += timing["head_s"]
-    zoh = np.nan_to_num(current, nan=0.0) * dt
-    q_signed = np.cumsum(zoh) / 3600.0
-    q_abs = np.cumsum(np.abs(zoh)) / 3600.0
+    _, clocks = step_support(phase_frame)
+    areas = step_areas(t, np.nan_to_num(current, nan=0.0), dt, clocks, current, config.rest_current_threshold_a)
+    q_signed = np.cumsum(areas) / 3600.0
+    q_abs = np.cumsum(np.abs(areas)) / 3600.0
     gap_factor = config.policy("pulse_time_gap_factor")
     records = frame["record_index"].to_numpy() if "record_index" in frame.columns else None
     cycle = (

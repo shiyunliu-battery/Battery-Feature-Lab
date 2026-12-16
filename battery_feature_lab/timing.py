@@ -44,9 +44,38 @@ def step_support(frame: pl.DataFrame) -> tuple[np.ndarray, dict[int, float | Non
         changed |= np.isfinite(cycles[1:]) & np.isfinite(cycles[:-1]) & (cycles[1:] != cycles[:-1])
     for start, end in pairwise(np.r_[0, np.flatnonzero(changed) + 1, len(t)]):
         if not np.isfinite(step[start]) or step[start] < 0 or (start and not np.isfinite(step[start - 1])):
+            clocks[start] = None
             continue
         clocks[start] = step_clock_duration(elapsed, t, start, end)
         if clocks[start] is not None:
             previous = t[start - 1] if start else 0.0
             edges[start] = min(t[start], max(previous, t[start] - elapsed[start]))
     return edges, clocks
+
+
+INTEGRATION_BASIS = (
+    "trapezoids between same-direction samples in clock-verified steps, "
+    "adjacent holds at step edges, previous sample elsewhere"
+)
+
+
+def step_areas(time, values, durations, clocks, current, threshold=0.0):
+    """Area per support interval. Keep the head, tail and invalid-clock holds intact.
+
+    The left hold for a logged interval is already in values * durations.
+    Only the part between two actual timestamps gets a trapezoid correction.
+    """
+    areas = values * durations
+    if not clocks:
+        return areas
+    interior = np.zeros(len(time) - 1, dtype=bool)
+    for start, end in pairwise([*clocks, len(time)]):
+        if clocks[start] is not None:
+            interior[start:end - 1] = True
+    positive, negative = current > threshold, current < -threshold
+    interior &= (positive[:-1] & positive[1:]) | (negative[:-1] & negative[1:])
+    valid = np.isfinite(values) & np.isfinite(current)
+    interior &= valid[:-1] & valid[1:]
+    left = np.flatnonzero(interior)
+    areas[left] += 0.5 * (values[left + 1] - values[left]) * (time[left + 1] - time[left])
+    return areas

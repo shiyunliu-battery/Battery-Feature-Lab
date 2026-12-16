@@ -22,7 +22,6 @@ from battery_feature_lab.analysis.adapters import (
 )
 from battery_feature_lab.analysis.numerics import (
     finite_coverage,
-    integrate_previous,
     json_number,
     mostly_monotone,
     previous_intervals,
@@ -36,7 +35,7 @@ from battery_feature_lab.analysis.schema import (
     metric,
     seconds_label,
 )
-from battery_feature_lab.timing import step_support
+from battery_feature_lab.timing import step_areas, step_support
 
 PYPROBE_REFERENCE = "https://doi.org/10.21105/joss.07474"
 LEAN_REFERENCE = "https://doi.org/10.1016/j.etran.2020.100051"
@@ -1038,17 +1037,15 @@ def _phase_energy(
     time = frame["test_time_s"].cast(pl.Float64).to_numpy()
     voltage = frame["voltage_v"].cast(pl.Float64).to_numpy()
     power = np.where(mask, np.abs(voltage * current), np.nan)
-    edges, _ = step_support(frame)
-    value, interval = integrate_previous(
-        time,
-        power,
-        support=edges,
-        scale=1.0 / 3600.0,
-        sampling_interval_outlier_factor=(config.sampling_interval_outlier_factor),
-    )
+    edges, clocks = step_support(frame)
+    interval = previous_intervals(time, power, support=edges,
+                                  sampling_interval_outlier_factor=config.sampling_interval_outlier_factor)
+    areas = step_areas(time, power, interval.durations_s, clocks, current, config.rest_current_threshold_a)
+    value = float(np.sum(areas[interval.valid]) / 3600) if np.any(interval.valid) else None
     if interval.sampling_interval_outlier_count:
-        flags.append("zoh_energy_includes_sampling_interval_outlier")
-    return value, "step_clock_zoh" if np.any(edges[:-1] != time) else "zoh_previous_v1", flags
+        flags.append("energy_includes_sampling_interval_outlier")
+    method = "step_clock_trapezoid" if any(v is not None for v in clocks.values()) else "zoh_previous_v1"
+    return value, method, flags
 
 
 def _discharge_conditions(

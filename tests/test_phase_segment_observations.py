@@ -225,3 +225,45 @@ def test_handover_gap_is_separate_from_a_one_sample_steps_elapsed_time():
     assert _value(pulse, "zoh_capacity") == pytest.approx(.084 / 3600)
     assert _value(pulse, "trapezoid_capacity") == "no_valid_interval"
     assert _value(rest, "duration") == pytest.approx(300.)
+
+
+def test_clocked_taper_keeps_head_and_tail_separate_and_does_not_bridge_a_reset():
+    from battery_feature_lab.analysis.characterization import analyze_directional_energy
+    from battery_feature_lab.analysis.test_structure import build_signal
+
+    frame = pl.DataFrame({
+        "test_time_s": [0., 2., 12., 17., 20.],
+        "step_time_s": [0., 2., 12., 2., 5.],
+        "step_index": [1, 2, 2, 3, 3],
+        "current_a": [0., 4., 1., 0., 0.],
+        "voltage_v": [4.] * 5,
+        "charge_capacity_ah": [0., 8/3600, 33/3600, 36/3600, 36/3600],
+    }).with_row_index("_source_row")
+    config = AnalysisConfig()
+    taper = _segments(frame)[1]
+    for name, amp_seconds in (("trapezoid_capacity", 25), ("step_clock_trapezoid_capacity", 33),
+                              ("supported_trapezoid_capacity", 36), ("step_clock_zoh_capacity", 48),
+                              ("reported_capacity_since_previous", 33), ("reported_capacity_change", 25)):
+        assert _value(taper, name) == pytest.approx(amp_seconds / 3600)
+    energy = analyze_directional_energy(frame, config=config, cell_id="c", cycle_id=None)
+    assert _value(energy, "charge_throughput") == pytest.approx(36 / 3600)
+    assert _value(energy, "charge_energy") == pytest.approx(144 / 3600)
+    assert _value(energy, "zoh_charge_throughput") == pytest.approx(51 / 3600)
+    assert build_signal(frame, config)["q_signed"][-1] == pytest.approx(36 / 3600)
+    reset = frame.with_columns(pl.Series("charge_capacity_ah", [1., 0., .01, .01, .01]))
+    assert "reported_capacity_since_previous" not in _segments(reset)[1]["metrics"]
+    no_clock = analyze_directional_energy(frame.drop("step_time_s"), config=config, cell_id="c", cycle_id=None)
+    assert _value(no_clock, "charge_throughput") == pytest.approx(45 / 3600)
+
+
+def test_numbered_step_restarts_when_the_cycle_counter_advances():
+    frame = pl.DataFrame({
+        "test_time_s": [0., 2., 2., 4.], "step_time_s": [0., 2., 0., 2.],
+        "step_index": [3] * 4, "cycle_index": [1, 1, 2, 2],
+        "current_a": [-1.] * 4, "voltage_v": [4.] * 4,
+    }).with_row_index("_source_row")
+    first, second = _segments(frame)
+    assert first["attributes"]["segmentation_basis"] == "source_cycle_step_or_phase_change"
+    assert [_value(s, "duration") for s in (first, second)] == [2., 2.]
+    assert len(_segments(frame.drop("cycle_index"))) == 1
+    assert len(_segments(frame.drop("step_index"))) == 1

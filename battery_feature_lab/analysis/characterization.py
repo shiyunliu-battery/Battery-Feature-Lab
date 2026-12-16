@@ -23,7 +23,7 @@ from battery_feature_lab.analysis.schema import (
     metric,
     seconds_label,
 )
-from battery_feature_lab.timing import step_support
+from battery_feature_lab.timing import INTEGRATION_BASIS, step_areas, step_support
 
 PYPROBE_REFERENCE = "https://doi.org/10.21105/joss.07474"
 def analyze_directional_energy(
@@ -57,10 +57,12 @@ def analyze_directional_energy(
     discharge = joint & (held_current < -config.rest_current_threshold_a)
     active = charge | discharge
 
-    charge_ah = _sum(held_current[charge] * dt[charge]) / 3600.0
-    discharge_ah = _sum(-held_current[discharge] * dt[discharge]) / 3600.0
-    charge_wh = _sum(held_voltage[charge] * held_current[charge] * dt[charge]) / 3600.0
-    discharge_wh = _sum(-held_voltage[discharge] * held_current[discharge] * dt[discharge]) / 3600.0
+    measured_current = np.where(np.isfinite(voltage), current, np.nan)
+    ah = step_areas(time, measured_current, dt, clocks, current, config.rest_current_threshold_a) / 3600
+    basis = "step_clock_trapezoid" if any(v is not None for v in clocks.values()) else "previous_value_zoh"
+    wh = step_areas(time, current * voltage, dt, clocks, current, config.rest_current_threshold_a) / 3600
+    charge_ah, discharge_ah = _sum(ah[charge]), -_sum(ah[discharge])
+    charge_wh, discharge_wh = _sum(wh[charge]), -_sum(wh[discharge])
     charge_voltage = charge_wh / charge_ah if charge_ah > 0 else None
     discharge_voltage = discharge_wh / discharge_ah if discharge_ah > 0 else None
     voltage_gap = (
@@ -114,7 +116,7 @@ def analyze_directional_energy(
         attributes={
             "balanced_window_threshold": balance_min,
             "current_sign": "charge-positive",
-            "interval_semantics": "adjacent sample hold at validated step origins, previous sample elsewhere",
+            "interval_semantics": INTEGRATION_BASIS,
             "estimated_step_heads_s": float(np.sum(time - edges[:-1])),
             "rejected_step_clocks": sum(v is None for v in clocks.values()),
             "reference_frame": {
@@ -126,11 +128,13 @@ def analyze_directional_energy(
             },
             "confidence": {
                 "level": "medium" if flags else "high",
-                "basis": ["finite_voltage_current_intervals", "previous_value_zoh", *flags],
+                "basis": ["finite_voltage_current_intervals", basis, *flags],
                 "not_a_probability": True,
             },
         },
         metrics={
+            "zoh_charge_throughput": metric(_sum(current[charge] * dt[charge]) / 3600, "Ah"),
+            "zoh_discharge_throughput": metric(-_sum(current[discharge] * dt[discharge]) / 3600, "Ah"),
             "charge_throughput": metric(charge_ah, "Ah"),
             "discharge_throughput": metric(discharge_ah, "Ah"),
             "net_capacity_change": metric(charge_ah - discharge_ah, "Ah"),
@@ -167,7 +171,7 @@ def analyze_directional_energy(
             ),
         },
         provider="BFL",
-        method_name="directional_previous_zoh_energy_voltage_v1",
+        method_name="directional_step_integrals_energy_voltage_v2",
         provider_version=PROVIDER_VERSION,
         parameters={
             "rest_current_threshold_a": config.rest_current_threshold_a,
@@ -498,7 +502,7 @@ def _unavailable_directional_record(
         cycle_scope=cycle_id,
         source_intervals=[],
         provider="BFL",
-        method_name="directional_previous_zoh_energy_voltage_v1",
+        method_name="directional_step_integrals_energy_voltage_v2",
         provider_version=PROVIDER_VERSION,
         applicability_status="not_computable",
         applicability_reasons=[reason],
