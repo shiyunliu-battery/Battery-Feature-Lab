@@ -30,6 +30,7 @@ def previous_intervals(
     values: Any,
     *,
     sampling_interval_outlier_factor: float = 5.0,
+    support: np.ndarray | None = None,
 ) -> IntervalData:
     """Assign sample ``x[i]`` to ``[t[i], t[i+1])`` without filling missing values."""
 
@@ -37,7 +38,7 @@ def previous_intervals(
     signal = np.asarray(values, dtype=float)
     if time.ndim != 1 or signal.ndim != 1 or len(time) != len(signal):
         raise ValueError("time and values must be one-dimensional arrays of equal length")
-    if len(time) < 2:
+    if len(time) < 2 and support is None:
         empty = np.asarray([], dtype=float)
         return IntervalData(
             empty,
@@ -53,15 +54,19 @@ def previous_intervals(
             None,
         )
 
-    durations = np.diff(time)
-    held = signal[:-1]
+    # Sampling diagnostics describe recorded times even when the tester clock
+    # moves a boundary. The last sample can represent a delayed, one-row step.
+    sampling = np.diff(time)
+    durations = np.diff(support) if support is not None else sampling
+    held = signal if support is not None else signal[:-1]
     positive = np.isfinite(durations) & (durations > 0)
     valid = positive & np.isfinite(held)
-    positive_dt = durations[positive]
+    sampled = np.isfinite(sampling) & (sampling > 0)
+    positive_dt = sampling[sampled]
     median = float(np.median(positive_dt)) if positive_dt.size else None
     outliers = _isolated_interval_outliers(
-        durations,
-        positive,
+        sampling,
+        sampled,
         sampling_interval_outlier_factor,
     )
     total = float(np.sum(durations[positive]))
@@ -73,12 +78,12 @@ def previous_intervals(
         total_duration_s=total,
         included_duration_s=included,
         excluded_duration_s=max(total - included, 0.0),
-        non_positive_interval_count=int(np.sum(np.isfinite(durations) & (durations <= 0))),
+        non_positive_interval_count=int(np.sum(np.isfinite(sampling) & (sampling <= 0))),
         median_positive_interval_s=median,
         sampling_interval_outlier_count=int(np.sum(outliers)),
-        sampling_interval_outlier_duration_s=float(np.sum(durations[outliers])),
+        sampling_interval_outlier_duration_s=float(np.sum(sampling[outliers])),
         max_sampling_interval_outlier_s=(
-            float(np.max(durations[outliers])) if np.any(outliers) else None
+            float(np.max(sampling[outliers])) if np.any(outliers) else None
         ),
     )
 
@@ -160,12 +165,14 @@ def integrate_previous(
     *,
     scale: float = 1.0,
     sampling_interval_outlier_factor: float = 5.0,
+    support: np.ndarray | None = None,
 ) -> tuple[float | None, IntervalData]:
     """Integrate a sampled signal using previous-sample ZOH."""
 
     intervals = previous_intervals(
         time_s,
         values,
+        support=support,
         sampling_interval_outlier_factor=sampling_interval_outlier_factor,
     )
     if not np.any(intervals.valid):

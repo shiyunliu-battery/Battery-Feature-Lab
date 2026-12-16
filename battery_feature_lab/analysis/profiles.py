@@ -64,7 +64,12 @@ def _run_profile(
 ) -> dict[str, Any]:
     boundary_count = run["end"] - run["start"] + (run["end"] < frame.height)
     sub = frame.slice(run["start"], boundary_count)
-    time = sub["test_time_s"].cast(pl.Float64).to_numpy()
+    time = sub["test_time_s"].cast(pl.Float64).to_numpy().copy()
+    for phase in run["segments"]:
+        iv = phase["source_interval"]
+        time[phase["start"] - run["start"]] = iv.get("support_start_time_s", iv["start_time_s"])
+    if run["end"] < frame.height:
+        time[-1] = run["segments"][-1]["source_interval"]["end_time_s"]
     current = sub["current_a"].cast(pl.Float64).to_numpy().copy()
     voltage = sub["voltage_v"].cast(pl.Float64).to_numpy().copy()
     if run["end"] < frame.height and len(voltage) >= 2:

@@ -36,6 +36,7 @@ from battery_feature_lab.analysis.schema import (
     metric,
     seconds_label,
 )
+from battery_feature_lab.timing import step_support
 
 PYPROBE_REFERENCE = "https://doi.org/10.21105/joss.07474"
 LEAN_REFERENCE = "https://doi.org/10.1016/j.etran.2020.100051"
@@ -1037,15 +1038,17 @@ def _phase_energy(
     time = frame["test_time_s"].cast(pl.Float64).to_numpy()
     voltage = frame["voltage_v"].cast(pl.Float64).to_numpy()
     power = np.where(mask, np.abs(voltage * current), np.nan)
+    edges, _ = step_support(frame)
     value, interval = integrate_previous(
         time,
         power,
+        support=edges,
         scale=1.0 / 3600.0,
         sampling_interval_outlier_factor=(config.sampling_interval_outlier_factor),
     )
     if interval.sampling_interval_outlier_count:
         flags.append("zoh_energy_includes_sampling_interval_outlier")
-    return value, "zoh_previous_v1", flags
+    return value, "step_clock_zoh" if np.any(edges[:-1] != time) else "zoh_previous_v1", flags
 
 
 def _discharge_conditions(

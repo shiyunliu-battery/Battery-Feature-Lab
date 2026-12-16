@@ -28,6 +28,7 @@ from battery_feature_lab.analysis.schema import (
     make_record,
     metric,
 )
+from battery_feature_lab.timing import step_support
 
 PYPROBE_REFERENCE = "https://doi.org/10.21105/joss.07474"
 
@@ -73,6 +74,7 @@ def analyze_operation(
         selected,
         config.rest_current_threshold_a,
         minimum_sample_count=int(mode_policy["minimum_sample_count"]),
+        outlier_factor=config.sampling_interval_outlier_factor,
     )
     _add_adjacency(phases)
     records: list[dict[str, Any]] = []
@@ -105,6 +107,7 @@ def analyze_operation(
                     "pyprobe_window_phase_filter_rows": phase_filter_count,
                     "pyprobe_phase_filter_role": "independent_window_level_QA_only",
                     "observation_columns": observation_columns,
+                    "timing": segment["timing"],
                 },
                 metrics={
                     "duration": metric(segment["duration_s"], "s"),
@@ -118,7 +121,7 @@ def analyze_operation(
                     "rest_current_threshold_a": config.rest_current_threshold_a,
                     "observation_method": (
                         "first_last_finite_samples_and_finite_sample_statistics;"
-                        " zoh_capacity_and_energy_previous_sample_hold_over_support_to_next_phase_boundary;"
+                        " zoh_first_sample_over_unlogged_head_then_previous_sample_to_support_end;"
                         " trapezoid_capacity_and_energy_between_first_and_last_sample;"
                         " reported_accumulators_first_last_finite_sample_in_segment;"
                         " reported_change_requires_non_decreasing_values;"
@@ -263,14 +266,15 @@ def _segment_observations(
     """Terminal values, statistics and ZOH integrals of one phase segment.
 
     Values are read from the segment's own samples; integrals hold each sample until the next
-    sample time, the last until the segment's support boundary (the next phase's first sample).
+    sample time, with adjacent values over the head and tail of the step.
     A missing channel gives ``not_computable`` metrics, never an estimate.
     """
 
     sub = frame.slice(segment["start"], segment["end"] - segment["start"])
     time = sub["test_time_s"].cast(pl.Float64, strict=False).to_numpy()
     support_end = segment["source_interval"].get("end_time_s")
-    support_time = np.r_[time, float(support_end) if support_end is not None else np.nan]
+    support_time = np.r_[time, support_end]
+    support_time[0] = segment["source_interval"]["support_start_time_s"]
 
     def series(name: str | None) -> np.ndarray | None:
         if name is None:
@@ -314,6 +318,12 @@ def _segment_observations(
             )
             out[f"zoh_{kind}"] = metric(json_number(total) if total is not None else None, unit,
                                         reason=None if total is not None else "no_valid_interval")
+            # The tester only timestamps through its final reading. Keep any
+            # remaining handover gap out of this separate, clock-bounded estimate.
+            if segment["timing"]["step_clock_elapsed_s"] is not None:
+                bounded, _ = integrate_previous(np.r_[support_time[:-1], time[-1]], np.r_[values, np.nan],
+                                                scale=1.0 / 3600.0)
+                out[f"step_clock_zoh_{kind}"] = metric(bounded, unit, reason="no_valid_interval" if bounded is None else None)
             trapezoid = integrate_trapezoid(time, values, scale=1.0 / 3600.0)
             out[f"trapezoid_{kind}"] = metric(
                 json_number(trapezoid) if trapezoid is not None else None, unit,
@@ -385,8 +395,8 @@ def _reported_observations(
 
 def _select_cycle(frame: pl.DataFrame, cycle_id: int | None) -> pl.DataFrame:
     if cycle_id is None or "cycle_index" not in frame.columns:
-        return frame.sort("test_time_s")
-    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s")
+        return frame.sort("test_time_s", maintain_order=True)
+    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s", maintain_order=True)
 
 
 def _select_pyprobe_cycle(frame: pl.DataFrame | None, cycle_id: int | None) -> pl.DataFrame | None:
@@ -421,6 +431,7 @@ def _phase_segments(
     threshold: float,
     *,
     minimum_sample_count: int | None = None,
+    outlier_factor: float = 5.0,
 ) -> list[dict[str, Any]]:
     if frame.is_empty():
         return []
@@ -456,14 +467,29 @@ def _phase_segments(
         source_steps = None
         boundary_change = phase_change
         segmentation_basis = "phase_change"
+    edges, clocks = step_support(frame)
+    if source_steps is not None and "cycle_index" in frame.columns:
+        cycle = frame["cycle_index"].cast(pl.Float64, strict=False).to_numpy()
+        boundary_change |= np.isfinite(cycle[1:]) & np.isfinite(cycle[:-1]) & (cycle[1:] != cycle[:-1])
     boundaries = np.r_[0, np.flatnonzero(boundary_change) + 1, len(phases)]
     output: list[dict[str, Any]] = []
     for index, (start, end) in enumerate(pairwise(boundaries)):
-        end_time = float(times[end - 1])
-        if end < len(times):
-            end_time = float(times[end])
-        duration = max(end_time - float(times[start]), 0.0)
+        end_time = float(edges[end])
+        duration = max(end_time - float(edges[start]), 0.0)
+        head = float(times[start] - edges[start])
+        tail = end_time - float(times[end - 1])
         flags: list[str] = []
+        if head > 0:
+            flags.append("estimated_step_head")
+        if tail > 0 and clocks.get(end) is not None:
+            flags.append("estimated_step_tail")
+        if (start in clocks and clocks[start] is None) or (end in clocks and clocks[end] is None):
+            flags.append("inconsistent_step_clock")
+        if tail > 0 and clocks.get(end) is None:
+            spacing = np.diff(times[start:end])
+            positive = spacing[spacing > 0]
+            if not positive.size or tail > outlier_factor * np.median(positive):
+                flags.append("unverified_boundary_hold")
         if end - start < effective_minimum:
             flags.append(
                 "fewer_than_three_samples"
@@ -484,6 +510,14 @@ def _phase_segments(
                 "segmentation_basis": segmentation_basis,
                 "phase_label_basis": phase_label_basis,
                 "duration_s": duration,
+                "timing": {
+                    "observed_sample_span_s": float(times[end - 1] - times[start]),
+                    "step_clock_elapsed_s": clocks.get(start) if end in clocks or end == len(times) else None,
+                    "head_s": head,
+                    "tail_s": tail,
+                    "end_basis": "file_end" if end == len(times) else
+                        ("step_clock" if clocks.get(end) is not None else "next_sample"),
+                },
                 "sample_count": int(end - start),
                 "flags": flags,
                 "source_interval": {
@@ -492,6 +526,7 @@ def _phase_segments(
                     "start_record": int(records[start]),
                     "end_record": int(records[end - 1]),
                     "start_time_s": float(times[start]),
+                    "support_start_time_s": float(edges[start]),
                     "end_time_s": end_time,
                     "end_sample_time_s": float(times[end - 1]),
                     "end_time_semantics": "exclusive_previous_zoh_support_boundary",
@@ -840,29 +875,31 @@ def _window_summary_record(
     rows = frame["_source_row"].to_numpy()
     time = frame["test_time_s"].cast(pl.Float64).to_numpy()
     current = frame["current_a"].cast(pl.Float64, strict=False).to_numpy()
-    dt = np.diff(time)
-    current_interval_valid = np.isfinite(dt) & (dt > 0) & np.isfinite(current[:-1])
-    charge_mask = current_interval_valid & (current[:-1] > config.rest_current_threshold_a)
-    discharge_mask = current_interval_valid & (current[:-1] < -config.rest_current_threshold_a)
-    charge_throughput = float(np.sum(current[:-1][charge_mask] * dt[charge_mask]) / 3600.0)
+    edges, _ = step_support(frame)
+    dt = np.diff(edges)
+    current_interval_valid = np.isfinite(dt) & (dt > 0) & np.isfinite(current)
+    charge_mask = current_interval_valid & (current > config.rest_current_threshold_a)
+    discharge_mask = current_interval_valid & (current < -config.rest_current_threshold_a)
+    charge_throughput = float(np.sum(current[charge_mask] * dt[charge_mask]) / 3600.0)
     discharge_throughput = float(
-        -np.sum(current[:-1][discharge_mask] * dt[discharge_mask]) / 3600.0
+        -np.sum(current[discharge_mask] * dt[discharge_mask]) / 3600.0
     )
     current_intervals = previous_intervals(
         time,
         np.abs(current),
+        support=edges,
         sampling_interval_outlier_factor=config.sampling_interval_outlier_factor,
     )
     current_summary = weighted_summary(current_intervals)
     has_voltage = "voltage_v" in frame.columns
     if has_voltage:
         voltage = frame["voltage_v"].cast(pl.Float64, strict=False).to_numpy()
-        voltage_interval_valid = current_interval_valid & np.isfinite(voltage[:-1])
+        voltage_interval_valid = current_interval_valid & np.isfinite(voltage)
         energy_throughput = (
             float(
                 np.sum(
                     np.abs(
-                        current[:-1][voltage_interval_valid] * voltage[:-1][voltage_interval_valid]
+                        current[voltage_interval_valid] * voltage[voltage_interval_valid]
                     )
                     * dt[voltage_interval_valid]
                 )
@@ -874,12 +911,14 @@ def _window_summary_record(
         voltage_intervals = previous_intervals(
             time,
             voltage,
+            support=edges,
             sampling_interval_outlier_factor=config.sampling_interval_outlier_factor,
         )
         voltage_summary = weighted_summary(voltage_intervals)
         power_intervals = previous_intervals(
             time,
             np.abs(current * voltage),
+            support=edges,
             sampling_interval_outlier_factor=config.sampling_interval_outlier_factor,
         )
         power_summary = weighted_summary(power_intervals)
@@ -896,7 +935,7 @@ def _window_summary_record(
         power_summary = dict(voltage_summary)
         voltage_reason = "missing_required_channel:voltage_v"
     current_squared_exposure = float(
-        np.sum(np.square(current[:-1][current_interval_valid]) * dt[current_interval_valid])
+        np.sum(np.square(current[current_interval_valid]) * dt[current_interval_valid])
         / 3600.0
     )
     temp_name = temperature_column(frame)
@@ -905,6 +944,7 @@ def _window_summary_record(
         temperature_intervals = previous_intervals(
             time,
             temperature,
+            support=edges,
             sampling_interval_outlier_factor=config.sampling_interval_outlier_factor,
         )
         temperature_summary = weighted_summary(temperature_intervals)
@@ -1076,7 +1116,7 @@ def _window_summary_record(
         parameters={
             "rest_current_threshold_a": config.rest_current_threshold_a,
             "duration_weighting": True,
-            "interval_semantics": "x[i] holds on [t[i], t[i+1])",
+            "interval_semantics": "adjacent sample hold at validated step origins, previous sample elsewhere",
             "mode_policy": mode_policy,
             "dominant_mode_minimum_classified_active_fraction": (
                 mode_policy["dominant_classified_fraction_min"]
@@ -1104,21 +1144,25 @@ def _exposure_record(
 ) -> dict[str, Any]:
     time = frame["test_time_s"].cast(pl.Float64).to_numpy()
     current = frame["current_a"].cast(pl.Float64).to_numpy()
+    edges, _ = step_support(frame)
     intervals = previous_intervals(
         time,
         current,
+        support=edges,
         sampling_interval_outlier_factor=(config.sampling_interval_outlier_factor),
     )
     summary = weighted_summary(intervals)
     absolute_intervals = previous_intervals(
         time,
         np.abs(current),
+        support=edges,
         sampling_interval_outlier_factor=(config.sampling_interval_outlier_factor),
     )
     absolute_summary = weighted_summary(absolute_intervals)
     throughput, _ = integrate_previous(
         time,
         np.abs(current),
+        support=edges,
         scale=1.0 / 3600.0,
         sampling_interval_outlier_factor=(config.sampling_interval_outlier_factor),
     )
@@ -1208,7 +1252,7 @@ def _exposure_record(
         method_name="duration_weighted_previous_zoh_v1",
         provider_version=PROVIDER_VERSION,
         parameters={
-            "interval_semantics": "x[i] holds on [t[i], t[i+1])",
+            "interval_semantics": "adjacent sample hold at validated step origins, previous sample elsewhere",
             "sampling_interval_outlier_factor": (config.sampling_interval_outlier_factor),
             "sampling_interval_outlier_detection": (
                 "isolated_interval_vs_nearest_positive_neighbors_v1"

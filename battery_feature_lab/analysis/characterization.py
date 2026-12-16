@@ -23,6 +23,7 @@ from battery_feature_lab.analysis.schema import (
     metric,
     seconds_label,
 )
+from battery_feature_lab.timing import step_support
 
 PYPROBE_REFERENCE = "https://doi.org/10.21105/joss.07474"
 def analyze_directional_energy(
@@ -40,14 +41,16 @@ def analyze_directional_energy(
     time = selected["test_time_s"].cast(pl.Float64).to_numpy()
     current = selected["current_a"].cast(pl.Float64).to_numpy()
     voltage = selected["voltage_v"].cast(pl.Float64).to_numpy()
+    edges, clocks = step_support(selected)
     intervals = previous_intervals(
         time,
         current,
+        support=edges,
         sampling_interval_outlier_factor=(config.sampling_interval_outlier_factor),
     )
     dt = intervals.durations_s
-    held_current = current[:-1]
-    held_voltage = voltage[:-1]
+    held_current = current
+    held_voltage = voltage
     positive_time = np.isfinite(dt) & (dt > 0)
     joint = positive_time & np.isfinite(held_current) & np.isfinite(held_voltage)
     charge = joint & (held_current > config.rest_current_threshold_a)
@@ -111,7 +114,9 @@ def analyze_directional_energy(
         attributes={
             "balanced_window_threshold": balance_min,
             "current_sign": "charge-positive",
-            "interval_semantics": "x[i] holds on [t[i], t[i+1])",
+            "interval_semantics": "adjacent sample hold at validated step origins, previous sample elsewhere",
+            "estimated_step_heads_s": float(np.sum(time - edges[:-1])),
+            "rejected_step_clocks": sum(v is None for v in clocks.values()),
             "reference_frame": {
                 "current_sign": "charge-positive",
                 "scope": "selected_representative_cycle"
@@ -418,8 +423,8 @@ def analyze_relaxation_summary(
 
 def _select_cycle(frame: pl.DataFrame, cycle_id: int | None) -> pl.DataFrame:
     if cycle_id is None or "cycle_index" not in frame.columns:
-        return frame.sort("test_time_s")
-    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s")
+        return frame.sort("test_time_s", maintain_order=True)
+    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s", maintain_order=True)
 
 
 def _sum(values: np.ndarray) -> float:

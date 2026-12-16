@@ -159,3 +159,56 @@ def test_full_run_writes_segment_observations(vendor_csv, tmp_path) -> None:
     for record in segments:
         assert names <= set(record["metrics"])
         assert record["metrics"]["trapezoid_capacity"]["unit"] == "Ah"
+
+
+def test_delayed_first_readings_split_support_but_preserve_sample_integrals():
+    from battery_feature_lab.analysis.characterization import analyze_directional_energy
+    from battery_feature_lab.analysis.test_structure import build_signal
+
+    frame = pl.DataFrame({
+        "test_time_s": [0., 60., 70., 80., 80.002, 380.002],
+        "step_time_s": [0., 60., 10., 20., .002, 300.],
+        "step_index": [1, 1, 2, 2, 3, 4],
+        "current_a": [0., 0., -1.5, -1.5, -1.5, 0.],
+        "voltage_v": [4.] * 6,
+    }).with_row_index("_source_row")
+    config = AnalysisConfig()
+    records, _ = operation.analyze_operation(frame, None, config=config, cell_id="c", cycle_id=None, provider_calls=[])
+    phases = [r for r in records if r["record_type"] == "operation.phase_segment"]
+    assert [_value(s, "duration") for s in phases] == pytest.approx([60, 20, .002, 300])
+    assert _value(phases[1], "trapezoid_capacity") == pytest.approx(15 / 3600)
+    assert _value(phases[2], "step_clock_zoh_capacity") == pytest.approx(.003 / 3600)
+    assert _value(phases[2], "trapezoid_capacity") == "no_valid_interval"
+    assert _value(phases[2], "zoh_capacity") == pytest.approx(.003 / 3600)
+    assert phases[2]["attributes"]["timing"]["observed_sample_span_s"] == 0
+    assert "estimated_step_head" in phases[2]["quality"]["flags"]
+    assert phases[1]["source_intervals"][0]["start_time_s"] == 70
+    assert phases[1]["source_intervals"][0]["support_start_time_s"] == 60
+    assert [s["duration_s"] for s in build_signal(frame, config)["segments"]] == pytest.approx([60, 20, .002, 300])
+    q = sum(_value(s, "zoh_capacity") for s in phases)
+    assert q == pytest.approx(1.5 * 20.002 / 3600)
+    energy = analyze_directional_energy(frame, config=config, cell_id="c", cycle_id=None)
+    assert _value(energy, "discharge_throughput") == pytest.approx(q)
+    assert _value(energy, "discharge_energy") == pytest.approx(4 * q)
+    for r in records:
+        if "capacity_throughput" in r["metrics"]:
+            assert _value(r, "capacity_throughput") == pytest.approx(q)
+
+
+@pytest.mark.parametrize("clock", [None, [0., 1., 10., 9., 12.], [0., 1., 10., 10., 12.],
+                                  [0., 1., 20., 21., 22.], [0., 1., 10., None, 12.]])
+def test_bad_or_missing_step_clock_does_not_move_a_boundary(clock):
+    frame = pl.DataFrame({"step_index": [1, 1, 2, 2, 2], "test_time_s": [0., 1., 11., 12., 13.],
+                          "current_a": [-1., -1., 0., 0., 0.]}).with_row_index("_source_row")
+    if clock is not None:
+        frame = frame.with_columns(pl.Series("step_time_s", clock))
+    first, last = _segments(frame)
+    assert _value(first, "duration") == 11 and _value(last, "duration") == 2
+    assert "unverified_boundary_hold" in first["quality"]["flags"]
+    assert ("inconsistent_step_clock" in first["quality"]["flags"]) == (clock is not None)
+
+
+def test_current_change_within_one_step_does_not_restart_the_clock():
+    frame = pl.DataFrame({"test_time_s": [1., 2., 3., 4.], "step_time_s": [1., 2., 3., 4.],
+                          "step_index": [1] * 4, "current_a": [-1., -1., 0., 0.]}).with_row_index("_source_row")
+    assert [_value(s, "duration") for s in _segments(frame)] == [3., 1.]

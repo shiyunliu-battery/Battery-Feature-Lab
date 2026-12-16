@@ -26,6 +26,8 @@ from dataclasses import dataclass, field, fields
 import numpy as np
 import polars as pl
 
+from .timing import step_clock_duration, step_support  # noqa: F401 - public clock helper
+
 LABEL_COLUMNS = (
     "raw:Md",
     "raw:Step Type",
@@ -359,28 +361,6 @@ def _control(current: np.ndarray, voltage: np.ndarray, s: IdentificationSettings
     return "varying", med, None, None
 
 
-def step_clock_duration(step_time, time, a0: int, b0: int) -> float | None:
-    """The source's step clock at a segment's last sample, when the column is one: it runs with the test clock inside
-    the segment (the same elapsed time to 1 % or 0.5 s) and, at the segment's first sample, shows no more time than has
-    passed since the previous recorded sample. That is the step's elapsed time as the instrument counted it; the
-    first-to-last sample span misses the time before the first sample is logged (a 900 s rest logged once a minute
-    spans 840 s). For a segment of one sample it is how far into the step that sample was taken (at least that long;
-    under a second marks the instrument passing between steps). None when there is no such column or it does not
-    behave as one."""
-    if step_time is None or b0 - a0 < 1:
-        return None
-    first, last = step_time[a0], step_time[b0 - 1]
-    t0, t1 = time[a0], time[b0 - 1]
-    if not all(np.isfinite(x) for x in (first, last, t0, t1)) or first < 0 or last < first:
-        return None
-    if abs((last - first) - (t1 - t0)) > max(0.5, 0.01 * (t1 - t0)):
-        return None
-    since_previous = t0 - time[a0 - 1] if a0 > 0 and np.isfinite(time[a0 - 1]) else first
-    if first > since_previous + 0.5:
-        return None
-    return float(last)
-
-
 def identify(
     frame: pl.DataFrame,
     settings: IdentificationSettings | None = None,
@@ -394,7 +374,7 @@ def identify(
     """
     s = settings or IdentificationSettings()
     time = _column(frame, "test_time_s")
-    step_time = _column(frame, "step_time_s")
+    edges, clocks = step_support(frame)
     current = _column(frame, "current_a")
     voltage = _column(frame, "voltage_v")
     if time is None or current is None or voltage is None:
@@ -516,12 +496,10 @@ def identify(
                 mode = "charge" if pos >= neg else "discharge"
                 control, setpoint, end_i, held = _control(Ik, Vk, s)
         sign = -1.0 if mode == "discharge" else 1.0
-        nxt = time[b0] if b0 < n else None
-        duration = (
-            float(nxt - t[0])
-            if nxt is not None and np.isfinite(nxt)
-            else float(t[-1] - t[0]) + (sampling or 0.0)
-        )
+        duration = float(edges[b0] - edges[a0])
+        if b0 == n and not clocks:
+            # Preserve the programme-token convention for recordings without a step clock.
+            duration += sampling or 0.0
         charge, uncovered = _integral(I, t, gap)
         energy, energy_uncovered = _integral(I * V, t, gap)
         power_pairs = int(np.count_nonzero(np.isfinite(I * V))) if I.size else 0
@@ -530,7 +508,7 @@ def identify(
             index=index,
             first_row=a0,
             last_row=b0 - 1,
-            start_s=float(t[0]),
+            start_s=float(edges[a0]),
             duration_s=duration,
             mode=mode,
             control=control,
@@ -545,7 +523,7 @@ def identify(
             energy_uncovered_s=(
                 energy_uncovered if power_pairs >= 2 and energy_uncovered > uncovered else None
             ),
-            step_time_s=step_clock_duration(step_time, time, a0, b0),
+            step_time_s=clocks.get(a0),
             v_start=float(finite_v[0]) if finite_v.size else float("nan"),
             v_end=float(finite_v[-1]) if finite_v.size else float("nan"),
             v_min=float(finite_v.min()) if finite_v.size else float("nan"),

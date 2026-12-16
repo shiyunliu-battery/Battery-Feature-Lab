@@ -20,6 +20,7 @@ from pyprobe.filters import Experiment
 from battery_feature_lab.analysis.numerics import integrate_previous, reported_delta
 from battery_feature_lab.analysis.writer import artifact_reference, sha256_file
 from battery_feature_lab.bds_provider import bds_distribution
+from battery_feature_lab.timing import step_support
 
 _BDF_TO_CANONICAL = {
     "Test Time / s": "test_time_s",
@@ -46,6 +47,7 @@ _BDF_TO_CANONICAL = {
 
 _BDF_MACHINE_TO_CANONICAL = {
     "test_time_second": "test_time_s",
+    "step_time_second": "step_time_s",
     "voltage_volt": "voltage_v",
     "current_ampere": "current_a",
     "cycle_count": "cycle_index",
@@ -752,14 +754,18 @@ def _net_capacity(
             flags.append("reported_capacity_columns_have_missing_values")
         flags.extend(charge_flags + discharge_flags)
 
-    increments = np.zeros(len(time), dtype=float)
-    if len(time) >= 2:
-        dt = np.diff(time)
-        valid = np.isfinite(dt) & (dt > 0) & np.isfinite(current[:-1])
-        increments[1:] = np.where(valid, current[:-1] * dt / 3600.0, 0.0)
+    edges, _ = step_support(frame)
+    # Net capacity is sampled at the actual timestamps. Split each gap at
+    # the next step origin, including a delayed first reading only once.
+    amps = np.where(np.isfinite(current), current, 0.0)
+    head = amps * (time - edges[:-1])
+    increments = head.copy()
+    increments[1:] += amps[:-1] * np.maximum(edges[1:-1] - time[:-1], 0)
+    increments /= 3600.0
     integrated, interval = integrate_previous(
         time,
         current,
+        support=edges,
         scale=1.0 / 3600.0,
         sampling_interval_outlier_factor=sampling_interval_outlier_factor,
     )
@@ -767,4 +773,5 @@ def _net_capacity(
         flags.append("capacity_not_computable")
     if interval.sampling_interval_outlier_count:
         flags.append("capacity_includes_sampling_interval_outlier")
-    return np.cumsum(increments), "zoh_previous_v1", sorted(set(flags))
+    method = "step_clock_zoh" if np.any(edges[:-1] != time) else "zoh_previous_v1"
+    return np.cumsum(increments), method, sorted(set(flags))

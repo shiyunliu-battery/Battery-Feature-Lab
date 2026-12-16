@@ -63,13 +63,17 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
     # The current of the last sample of a charge or discharge run is held for the usual sample interval
     # of that run, not across the gap to the next sample: rests are often logged much more slowly than
     # steps (60 s against 10 s), and holding a 1.5 A step current over such a gap adds 25 mAh per step.
+    sample_dt = dt.copy()
     for phase in phases:
         first, end = phase["start"], phase["end"]
-        if phase["phase"] in ACTIVE and end - first >= 3:
+        timing = phase["timing"]
+        dt[end - 1] = timing["tail_s"]
+        if timing["end_basis"] == "next_sample" and phase["phase"] in ACTIVE and end - first >= 3:
             usual = dt[first : end - 1]
             usual = usual[usual > 0]
             if usual.size:
                 dt[end - 1] = min(dt[end - 1], float(np.median(usual)))
+        dt[first] += timing["head_s"]
     zoh = np.nan_to_num(current, nan=0.0) * dt
     q_signed = np.cumsum(zoh) / 3600.0
     q_abs = np.cumsum(np.abs(zoh)) / 3600.0
@@ -88,7 +92,7 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
     for number, phase in enumerate(phases):
         i0, i1 = phase["start"], phase["end"]
         last = i1 - 1
-        seg_dt = dt[i0:last] if last > i0 else np.array([])
+        seg_dt = sample_dt[i0:last] if last > i0 else np.array([])
         inner = current[i0 + 1 : last] if i1 - i0 >= 5 else current[i0:i1]
         i_med = float(np.nanmedian(current[i0:i1]))
         plateau = float(np.nanmedian(inner)) if inner.size else i_med
@@ -109,7 +113,7 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
                 "phase": phase["phase"],
                 "start": i0,
                 "end": i1,
-                "duration_s": float(t[last] + dt[last] - t[i0]),
+                "duration_s": float(np.sum(dt[i0:i1])),
                 "termination": end_reason,
                 "samples": int(i1 - i0),
                 "current_a": plateau,

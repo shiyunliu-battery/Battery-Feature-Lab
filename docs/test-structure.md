@@ -10,6 +10,22 @@ curve against state of charge. Those belong to tools that take the time series f
 Every threshold below is a first-choice default in `DEFAULT_ANALYSIS_POLICY` (`analysis_policy` overrides it) and
 awaits domain review. Nothing here is calibrated against a reference.
 
+## Time at a step change
+
+For numbered steps the origin is the first test time minus the first step time, bounded by the
+previous reading. A finite, nonnegative step clock must advance monotonically and its origin
+must stay consistent within 20 ms. A phase change inside one step never restarts this clock.
+Missing or inconsistent clocks retain the sample boundary. A long or unverifiable fallback
+hold carries `unverified_boundary_hold`. The pulse search keeps its existing cap on such active
+tails when the clock is unavailable.
+
+Each phase interval retains the inclusive record bounds, first and last sample times, and
+`support_start_time_s` through the exclusive `end_time_s`. The timing fields show the sample span,
+tester elapsed time and unobserved head and tail separately. The sample trapezoid uses neither
+extension. The step-clock ZOH estimates the head with the first sample and stops at the last
+reading. The full ZOH also holds the final value to the next origin for contiguous file totals.
+A one-sample estimate cannot establish a sample trapezoid.
+
 ## What a pulse test is
 
 A step is a pulse candidate when it is a constant-current step (plateau coefficient of variation at most 0.05),
