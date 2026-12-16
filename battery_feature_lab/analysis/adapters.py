@@ -118,6 +118,8 @@ def prepare_input_handoff(
                 source_report = primary
             if manifest.is_file():
                 artifacts = json.loads(manifest.read_bytes()).get("artifacts", {})
+                if source_report.is_file() and primary.name not in artifacts:
+                    raise ValueError("untracked conversion report for normalized data")
                 for path in (input_path, primary):
                     digest = artifacts.get(path.name, {}).get("sha256")
                     if digest and (not path.is_file() or sha256_file(path) != digest):

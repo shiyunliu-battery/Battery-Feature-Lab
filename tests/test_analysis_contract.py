@@ -549,6 +549,18 @@ def test_reuse_replaces_optional_sidecar_only_after_validation(vendor_csv, tmp_p
         with pytest.raises(ValueError, match="late validation failure"):
             bfl.analyze(vendor_csv, out)
     assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+    replace = Path.replace
+
+    def interrupt(path, target):
+        if target == out / "analysis_results.json" and path.parent.name != "previous":
+            raise OSError("interrupted publish")
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt)
+        with pytest.raises(OSError, match="interrupted publish"):
+            bfl.analyze(vendor_csv, out)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
     result = bfl.analyze(vendor_csv, out)
     assert set(out.iterdir()) == set(result.files)
     assert {p.name: p.read_bytes() for p in out.iterdir()} == {p.name: p.read_bytes() for p in clean.files}

@@ -104,10 +104,10 @@ def compile_analysis(
                 target = output_dir / name
                 if target.exists():
                     target.replace(backup / name)
-                if (directory / name).is_file():
+                if name != sidecar or (directory / name).is_file():
                     (directory / name).replace(target)
                     published.append(target)
-        except OSError:
+        except BaseException:
             for target in published:
                 target.unlink()
             for path in backup.iterdir():
