@@ -2,6 +2,10 @@
 
 ## 0.14.2 — Unreleased
 
+- Rest evidence includes `attributes.end_window_record_ranges`, the inclusive
+  source records selected for the final voltage drift after filtering non-finite
+  samples and retaining the last sample at each test time.
+
 - Analysis record IDs and links use `all` for a null cycle scope, including
   unavailable records. Numbered cycles (including zero) and the JSON
   `cycle_scope` value are unchanged. Regenerate evidence and downstream

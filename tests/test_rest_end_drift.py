@@ -140,3 +140,14 @@ def test_full_run_writes_the_new_metrics(vendor_csv, tmp_path) -> None:
         metrics = record["metrics"]
         assert {"end_drift_rate", "preceding_load_end_voltage", "uncounted_wall_time"} <= set(metrics)
         assert metrics["uncounted_wall_time"]["status"] == "not_computable"
+
+
+def test_end_window_links_exact_source_records_after_filtering(monkeypatch) -> None:
+    frame, py_frame, phases = _rest_frames(duplicate_last=True)
+    frame = frame.with_columns(
+        (pl.col("_source_row") + 100).alias("record_index"),
+        pl.when(pl.col("_source_row") == 250).then(float("nan")).otherwise("voltage_v").alias("voltage_v"),
+    )
+    record = _rest_record(monkeypatch, (frame, py_frame, phases))
+    assert record["attributes"]["end_window_record_ranges"] == [[339, 349], [351, 358], [360, 360]]
+    assert record["metrics"]["end_window_sample_count"]["value"] == 20
