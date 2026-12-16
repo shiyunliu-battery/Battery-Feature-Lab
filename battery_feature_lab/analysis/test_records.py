@@ -33,6 +33,7 @@ _GITT_LIMITS = [
 _PARAMETER_KEYS = (
     "pulse_max_capacity_fraction", "pulse_min_samples", "pulse_min_group_size",
     "pulse_duration_relative_tolerance", "pulse_block_gap_capacity_fraction",
+    "pulse_rise_tolerance", "pulse_rise_max_fraction",
     "gitt_step_capacity_fraction_min", "gitt_step_capacity_fraction_max",
     "gitt_rest_to_step_ratio_min", "gitt_overlap_min_rest_to_step_ratio",
     "gitt_overlap_max_c_rate", "gitt_min_steps", "low_rate_max_c_rate",
@@ -148,6 +149,10 @@ def analyze_test_structure(
                     "directions": sorted({p["direction"] for p in block}),
                     "distinct_durations_s": sorted({round(p["duration_s"], 3) for p in block}),
                     "distinct_current_levels": len({round(abs(p["current_a"]), 3) for p in block}),
+                    # Pulses whose current rose to its plateau over their first samples, and the longest rise
+                    # (from the step's first sample to its first sample on the plateau).
+                    "pulses_with_current_rise": sum(p["rise_samples"] > 0 for p in block),
+                    "longest_current_rise_s": max((p["rise_s"] for p in block), default=0.0),
                     "soc_levels_5_percent": clusters,
                     "soc_range": [min(socs), max(socs)] if socs else None,
                     "cycle_index_at_start": segs[first["segment"]]["cycle_start"],
@@ -162,8 +167,9 @@ def analyze_test_structure(
                         else None
                     ),
                     "why_a_pulse_test": (
-                        "steps of equal duration repeat, start from rest, hold a constant current, "
-                        "end in a rest, and each moves a small fraction of the capacity"
+                        "steps of equal duration repeat, start from rest, hold a constant current (after a rise "
+                        "to it over at most half the step), end in a rest, and each moves a small fraction of the "
+                        "capacity"
                     ),
                 },
                 metrics={

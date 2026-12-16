@@ -3,7 +3,7 @@ message: "If you use Battery Feature Lab, please cite this software."
 title: "Battery Feature Lab"
 type: software
 version: 0.14.2
-date-released: 2026-12-15
+date-released: 2026-12-16
 authors:
   - family-names: "Liu"
     given-names: "Shiyun"

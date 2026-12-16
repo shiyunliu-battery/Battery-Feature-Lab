@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.14.2 — Unreleased
+## 0.14.2 — 2026-12-16
+
+- Pulse detection checks current stability on the plateau after an initial rise.
+  The rise can take up to half the step by default. This recovers the 27 rising
+  discharge pulses in the LG HG2 Arbin recording. The 0.1 s resistance still
+  requires the current to have reached the plateau by 0.1 s. Pulses report
+  `rise_samples` and `rise_s`. Blocks report `pulses_with_current_rise` and
+  `longest_current_rise_s`.
+- The formal BDF adapter preserves extra source columns and metadata sidecars
+  with readers that support them. It rejects backwards elapsed time.
 
 - Rest evidence includes `attributes.end_window_record_ranges`, the inclusive
   source records selected for the final voltage drift after filtering non-finite

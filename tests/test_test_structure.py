@@ -276,3 +276,57 @@ def test_repeated_undeclared_limits_keep_an_observed_window_basis():
     assert limits["basis"] == "inferred_from_repeated_run_ends"
     assert basis["status"] == "anchored_on_unverified_end_voltages"
     assert basis["scale"] == "observed_window_only"
+
+
+RISE = (0.2, 0.45, 0.65, 0.8, 0.9)
+
+
+def test_a_pulse_whose_current_rises_to_its_plateau_is_judged_on_the_plateau():
+    # A cycler whose current, or its reading of it, settles over the first seconds of a step: the 10 s, 9 A
+    # discharge pulses of an Arbin HPPC on an LG HG2 cell read -1.7 A at 0.25 s and 95 % of the plateau at 3.5 s.
+    signal, _, _, basis = structure(syn.ramped_pulse_file(pulses=4, ramp_fractions=RISE))
+    found = ts.find_pulses(signal, basis["reference_capacity_ah"], CONFIG)
+    assert len(found["accepted"]) == 4
+    for pulse in found["accepted"]:
+        assert pulse["rise_samples"] == len(RISE)
+        assert pulse["rise_s"] == pytest.approx(0.5 * len(RISE))
+        assert pulse["current_a"] == pytest.approx(-4.0)
+
+
+def test_a_rise_over_most_of_the_step_is_not_a_plateau():
+    ramp = tuple(np.linspace(0.1, 0.9, 14))  # 7 s of rise in a 10 s step
+    signal, _, _, basis = structure(syn.ramped_pulse_file(pulses=4, pulse_s=3.0, ramp_fractions=ramp))
+    found = ts.find_pulses(signal, basis["reference_capacity_ah"], CONFIG)
+    assert found["accepted"] == []
+    short = [r for r in found["rejected"] if r["duration_s"] < 60]
+    assert len(short) == 4
+    assert all(r["reasons"] == ["current_reaches_plateau_too_late"] for r in short)
+
+
+def test_only_a_current_climbing_to_its_plateau_is_a_rise():
+    t = np.arange(20) * 0.5
+    taper = np.linspace(2.0, 1.2, 20)  # a constant-voltage taper falls to its end: no rise
+    assert ts.rise_to_plateau(taper, t, 0, 20, 0.05) == (0, 0.0)
+    assert ts.rise_to_plateau(np.full(20, -3.0), t, 0, 20, 0.05) == (0, 0.0)
+    rise = np.r_[-0.6, -1.5, -2.4, np.full(17, -3.0)]
+    assert ts.rise_to_plateau(rise, t, 0, 20, 0.05) == (3, 1.5)
+    assert ts.rise_to_plateau(rise[:4], t, 0, 4, 0.05) == (0, 0.0)  # too few samples to tell
+    wobble = np.r_[-1.5, -0.5, -2.4, np.full(17, -3.0)]  # falling back ends the rise
+    assert ts.rise_to_plateau(wobble, t, 0, 20, 0.05) == (1, 0.5)
+    opposite = np.r_[0.8, -1.5, np.full(18, -3.0)]  # a sample of the other sign is not part of a rise
+    assert ts.rise_to_plateau(opposite, t, 0, 20, 0.05) == (0, 0.0)
+
+
+def test_pulse_blocks_say_which_pulses_rose_to_their_plateau():
+    from battery_feature_lab.analysis.test_records import analyze_test_structure
+
+    for frame, rising, longest in (
+        (syn.ramped_pulse_file(pulses=4, ramp_fractions=RISE), 4, 0.5 * len(RISE)),
+        (syn.hppc_file(soc_levels=5), 0, 0.0),
+    ):
+        (block, *_) = [
+            r["attributes"] for r in analyze_test_structure(frame, CONFIG, cell_id="synthetic")
+            if r["record_type"] == "operation.pulse_block"
+        ]
+        assert block["pulses_with_current_rise"] == rising
+        assert block["longest_current_rise_s"] == pytest.approx(longest)

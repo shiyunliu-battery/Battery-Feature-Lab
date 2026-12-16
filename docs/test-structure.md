@@ -14,7 +14,11 @@ awaits domain review. Nothing here is calibrated against a reference.
 
 A step is a pulse candidate when it is a constant-current step (plateau coefficient of variation at most 0.05),
 preceded and followed by a rest (the rest before it at least `max(1 s, 2 dt)`), with no gap in its samples, at least
-3 samples, and moves at most 5 % of the reference capacity. A file holds a pulse test only when at least 3
+3 samples, and moves at most 5 % of the reference capacity. A step may open with samples whose current is still
+rising to its plateau, as on a cycler whose current, or its reading of it, settles over the first seconds of a step:
+the step is then judged on the plateau after the rise, the rise may last at most half the step
+(`current_reaches_plateau_too_late` otherwise), and a sample is on the plateau within 5 % of the plateau current. A
+current that falls towards the end of the step (a constant-voltage taper) is not a rise. A file holds a pulse test only when at least 3
 candidates share a duration (within 10 % or 1.5 sampling intervals; direction is ignored). So 2 s, 5 s, 20 s and 45 s
 pulses are all pulse tests when they repeat, and one stray step of any length is not. Voltage-limited steps are not pulses. A step with unknown termination remains a candidate away from a
 stated voltage limit and is flagged (`pulse_termination_unverified`). Steps that fail say why in
@@ -23,8 +27,10 @@ stated voltage limit and is flagged (`pulse_termination_unverified`). Steps that
 
 Pulses are grouped into blocks; a block ends where more than 30 % of the capacity moves between two pulses
 (cycling between two reference tests). Each block (`operation.pulse_block`) records its pulse count, durations,
-currents, rests, state-of-charge levels (5 % bins), and where it sits: cycle index, cumulative throughput and
-equivalent full cycles at its start.
+currents, rests, state-of-charge levels (5 % bins), how many pulses rose to their plateau and the longest rise
+(`pulses_with_current_rise`, `longest_current_rise_s`), and where it sits: cycle index, cumulative throughput and
+equivalent full cycles at its start. A pulse that rises to its plateau has no 0.1 s DC resistance unless its current
+at 0.1 s is already on the plateau (`dcir_bracket_not_on_current_plateau`).
 
 GITT (`operation.gitt`) is a run of at least 5 regular steps of equal duration that each start from rest, have at
 least 3 samples, move 0.5–25 % of the capacity, and are each followed by a rest at least half as long. GITT candidates are evaluated first. Where the
