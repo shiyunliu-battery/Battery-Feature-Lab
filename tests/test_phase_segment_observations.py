@@ -212,3 +212,16 @@ def test_current_change_within_one_step_does_not_restart_the_clock():
     frame = pl.DataFrame({"test_time_s": [1., 2., 3., 4.], "step_time_s": [1., 2., 3., 4.],
                           "step_index": [1] * 4, "current_a": [-1., -1., 0., 0.]}).with_row_index("_source_row")
     assert [_value(s, "duration") for s in _segments(frame)] == [3., 1.]
+
+
+def test_handover_gap_is_separate_from_a_one_sample_steps_elapsed_time():
+    frame = pl.DataFrame({
+        "step_index": [3, 4, 5], "test_time_s": [10., 10.002, 310.042],
+        "step_time_s": [10., .002, 300.], "current_a": [0., -2., 0.],
+    }).with_row_index("_source_row")
+    _, pulse, rest = _segments(frame)
+    assert pulse["attributes"]["timing"]["tail_s"] == pytest.approx(.04)
+    assert _value(pulse, "step_clock_zoh_capacity") == pytest.approx(.004 / 3600)
+    assert _value(pulse, "zoh_capacity") == pytest.approx(.084 / 3600)
+    assert _value(pulse, "trapezoid_capacity") == "no_valid_interval"
+    assert _value(rest, "duration") == pytest.approx(300.)

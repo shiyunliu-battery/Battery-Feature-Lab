@@ -374,11 +374,11 @@ def identify(
     """
     s = settings or IdentificationSettings()
     time = _column(frame, "test_time_s")
-    edges, clocks = step_support(frame)
     current = _column(frame, "current_a")
     voltage = _column(frame, "voltage_v")
     if time is None or current is None or voltage is None:
         raise ValueError("the frame needs test_time_s, current_a and voltage_v")
+    edges, clocks = step_support(frame)
     n = len(time)
     if not n or not np.all(np.isfinite(time)) or np.any(np.diff(time) < 0):
         raise ValueError("identify requires finite, nondecreasing test_time_s in source order")
@@ -497,7 +497,7 @@ def identify(
                 control, setpoint, end_i, held = _control(Ik, Vk, s)
         sign = -1.0 if mode == "discharge" else 1.0
         duration = float(edges[b0] - edges[a0])
-        if b0 == n and not clocks:
+        if b0 == n and clocks.get(a0) is None:
             # Preserve the programme-token convention for recordings without a step clock.
             duration += sampling or 0.0
         charge, uncovered = _integral(I, t, gap)
