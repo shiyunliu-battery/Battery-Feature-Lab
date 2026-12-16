@@ -12,6 +12,10 @@ awaits domain review. Nothing here is calibrated against a reference.
 
 ## Time at a step change
 
+A numbered step starts again when the tester advances its cycle counter, even if the
+step number and current direction stay the same. This preserves repeated drive profiles
+within one recording. Files without a step column keep their phase boundaries.
+
 For numbered steps the origin is the first test time minus the first step time, bounded by the
 previous reading. A finite, nonnegative step clock must advance monotonically and its origin
 must stay consistent within 20 ms. A phase change inside one step never restarts this clock.
@@ -25,6 +29,17 @@ tester elapsed time and unobserved head and tail separately. The sample trapezoi
 extension. The step-clock ZOH estimates the head with the first sample and stops at the last
 reading. The full ZOH also holds the final value to the next origin for contiguous file totals.
 A one-sample estimate cannot establish a sample trapezoid.
+
+Within a verified step, directional throughput and energy use trapezoids between
+same-direction active samples. This reduces the bias from holding a high current
+throughout a sparsely logged taper. Rest transitions, reversals and missing or rejected
+step clocks keep the previous hold. The first sample estimates the unlogged head.
+The last sample estimates the handover for window totals. `step_clock_trapezoid_capacity`
+stops at the final reading and `supported_trapezoid_capacity` includes the handover.
+The corresponding energy fields use the same bounds. The measured counter change
+within the segment is separate from `reported_capacity_since_previous`, which requires
+a nondecreasing directional counter and records the preceding baseline. The latter
+may include a handover. Neither estimate recovers the unobserved waveform.
 
 ## What a pulse test is
 

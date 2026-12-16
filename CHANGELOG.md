@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.3.dev0 — Unreleased
+
+- Use validated tester step clocks for interval boundaries. Numbered steps split on a
+  cycle change, preserving repeated drive profiles in the same recording.
+- Integrate same-direction samples within verified steps by trapezoids. Keep the
+  previous hold and the sample-only integral available for comparison. Expose the
+  unlogged head, handover and baseline for directional counter changes.
+- Keep repeated pulse groups distinct and expose the pulse start record and
+  rise time even when the 0.1 s DC resistance is unavailable.
+- Clear obsolete conversion reports when an output directory is reused.
+
 ## 0.14.2 — 2026-12-16
 
 - Pulse detection checks current stability on the plateau after an initial rise.
