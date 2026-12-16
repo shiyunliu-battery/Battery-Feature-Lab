@@ -25,7 +25,9 @@ For repository development, clone the project and run `uv sync --extra dev`.
 
 Use a dedicated output folder for each writer. Reusing it stages a complete run before
 replacing the previous artifacts, including removal of a superseded optional conversion
-report. Readback checks the normalized file and conversion report against the validation
+report. The six paths in `result.files` are the analysis contract. BDS may also write
+`normalized_data.bdf.parquet.conversion-report.json` as auxiliary metadata. If present,
+it must agree with `bds_conversion_report.json`. Readback checks the normalized file and conversion report against the validation
 manifest when present. Conflicting reports stop the analysis.
 
 ## Programme identification
@@ -103,7 +105,7 @@ six-file write contract.
 | Parameter | Type | Description |
 |---|---|---|
 | `input_path` | `str | Path` | Raw cycler export or native formal-BDF artifact. |
-| `output_dir` | `str | Path` | Clean run directory. BFL refuses unrelated/stale files. |
+| `output_dir` | `str | Path` | Dedicated run directory. BFL refuses unrelated files and incompatible adapters. |
 | `input_adapter` | `str` | `auto`, `bds`, or `bdf`. Prefer an explicit adapter in production. |
 | `cell_id` | `str | None` | Explicit downstream identity; otherwise source stem. |
 | `nominal_capacity_ah` | `float | None` | Positive declared capacity reference. Enables C-rate/SOC-dependent paths only when other gates pass. |
