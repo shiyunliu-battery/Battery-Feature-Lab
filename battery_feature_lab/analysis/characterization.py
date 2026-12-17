@@ -23,8 +23,40 @@ from battery_feature_lab.analysis.schema import (
     metric,
     seconds_label,
 )
+from battery_feature_lab.timing import INTEGRATION_BASIS, step_areas, step_support
 
 PYPROBE_REFERENCE = "https://doi.org/10.21105/joss.07474"
+
+
+def _tester_total(frame: pl.DataFrame, column: str) -> tuple[float | None, str | None]:
+    """The total a directional tester counter recorded over the window, and the reason when there is none.
+
+    Increments are summed. A decrease restarts the sum where the step or cycle number changes (a tester
+    schedule can reset its counters there); a decrease inside a step means the counter did not follow this
+    direction, so no total is given. When the window starts the file, the first reading is included: the
+    tester counts from its step origin, before the first logged record. A later window cannot tell its first
+    reading from charge counted before it, so it starts from that reading.
+    """
+    if column not in frame.columns:
+        return None, "channel_absent"
+    values = frame[column].cast(pl.Float64, strict=False).to_numpy()
+    if values.size < 2 or not np.all(np.isfinite(values)):
+        return None, "counter_has_missing_values"
+    steps = np.diff(values)
+    boundary = np.zeros(steps.size, dtype=bool)
+    for name in ("step_index", "cycle_index"):
+        if name in frame.columns:
+            index = frame[name].cast(pl.Float64, strict=False).to_numpy()
+            known = np.isfinite(index) & (index >= 0)
+            boundary |= known[1:] & known[:-1] & (index[1:] != index[:-1])
+    decrease = steps < -1e-9
+    reset = boundary & decrease
+    if np.any(decrease & ~reset):
+        return None, "counter_decreases_within_step"
+    first = values[0] if "_source_row" not in frame.columns or frame["_source_row"][0] == 0 else 0.0
+    return float(first + np.sum(np.where(reset, values[1:], np.maximum(steps, 0.0)))), None
+
+
 def analyze_directional_energy(
     frame: pl.DataFrame,
     *,
@@ -40,24 +72,28 @@ def analyze_directional_energy(
     time = selected["test_time_s"].cast(pl.Float64).to_numpy()
     current = selected["current_a"].cast(pl.Float64).to_numpy()
     voltage = selected["voltage_v"].cast(pl.Float64).to_numpy()
+    edges, clocks = step_support(selected)
     intervals = previous_intervals(
         time,
         current,
+        support=edges,
         sampling_interval_outlier_factor=(config.sampling_interval_outlier_factor),
     )
     dt = intervals.durations_s
-    held_current = current[:-1]
-    held_voltage = voltage[:-1]
+    held_current = current
+    held_voltage = voltage
     positive_time = np.isfinite(dt) & (dt > 0)
     joint = positive_time & np.isfinite(held_current) & np.isfinite(held_voltage)
     charge = joint & (held_current > config.rest_current_threshold_a)
     discharge = joint & (held_current < -config.rest_current_threshold_a)
     active = charge | discharge
 
-    charge_ah = _sum(held_current[charge] * dt[charge]) / 3600.0
-    discharge_ah = _sum(-held_current[discharge] * dt[discharge]) / 3600.0
-    charge_wh = _sum(held_voltage[charge] * held_current[charge] * dt[charge]) / 3600.0
-    discharge_wh = _sum(-held_voltage[discharge] * held_current[discharge] * dt[discharge]) / 3600.0
+    measured_current = np.where(np.isfinite(voltage), current, np.nan)
+    ah = step_areas(time, measured_current, dt, clocks, current, config.rest_current_threshold_a) / 3600
+    basis = "step_clock_trapezoid" if any(v is not None for v in clocks.values()) else "previous_value_zoh"
+    wh = step_areas(time, current * voltage, dt, clocks, current, config.rest_current_threshold_a) / 3600
+    charge_ah, discharge_ah = _sum(ah[charge]), -_sum(ah[discharge])
+    charge_wh, discharge_wh = _sum(wh[charge]), -_sum(wh[discharge])
     charge_voltage = charge_wh / charge_ah if charge_ah > 0 else None
     discharge_voltage = discharge_wh / discharge_ah if discharge_ah > 0 else None
     voltage_gap = (
@@ -88,6 +124,13 @@ def analyze_directional_energy(
         flags.append("charge_or_discharge_direction_missing")
     if balance is not None and not balanced:
         flags.append("directional_throughput_imbalance")
+    tester = {direction: _tester_total(selected, f"{direction}_capacity_ah") for direction in ("charge", "discharge")}
+    for direction, integral in (("charge", charge_ah), ("discharge", discharge_ah)):
+        total = tester[direction][0]
+        if total is not None and abs(integral - total) > max(
+            config.policy("capacity_agreement_fraction") * total, config.policy("counter_agreement_floor_ah")
+        ):
+            flags.append(f"{direction}_throughput_differs_from_tester_counter")
 
     rows = selected["_source_row"].to_numpy()
     source_records = (
@@ -111,7 +154,9 @@ def analyze_directional_energy(
         attributes={
             "balanced_window_threshold": balance_min,
             "current_sign": "charge-positive",
-            "interval_semantics": "x[i] holds on [t[i], t[i+1])",
+            "interval_semantics": INTEGRATION_BASIS,
+            "estimated_step_heads_s": float(np.sum(time - edges[:-1])),
+            "rejected_step_clocks": sum(v is None for v in clocks.values()),
             "reference_frame": {
                 "current_sign": "charge-positive",
                 "scope": "selected_representative_cycle"
@@ -121,11 +166,15 @@ def analyze_directional_energy(
             },
             "confidence": {
                 "level": "medium" if flags else "high",
-                "basis": ["finite_voltage_current_intervals", "previous_value_zoh", *flags],
+                "basis": ["finite_voltage_current_intervals", basis, *flags],
                 "not_a_probability": True,
             },
         },
         metrics={
+            "tester_charge_throughput": metric(tester["charge"][0], "Ah", reason=tester["charge"][1]),
+            "tester_discharge_throughput": metric(tester["discharge"][0], "Ah", reason=tester["discharge"][1]),
+            "zoh_charge_throughput": metric(_sum(current[charge] * dt[charge]) / 3600, "Ah"),
+            "zoh_discharge_throughput": metric(-_sum(current[discharge] * dt[discharge]) / 3600, "Ah"),
             "charge_throughput": metric(charge_ah, "Ah"),
             "discharge_throughput": metric(discharge_ah, "Ah"),
             "net_capacity_change": metric(charge_ah - discharge_ah, "Ah"),
@@ -162,7 +211,7 @@ def analyze_directional_energy(
             ),
         },
         provider="BFL",
-        method_name="directional_previous_zoh_energy_voltage_v1",
+        method_name="directional_step_integrals_energy_voltage_v2",
         provider_version=PROVIDER_VERSION,
         parameters={
             "rest_current_threshold_a": config.rest_current_threshold_a,
@@ -418,8 +467,8 @@ def analyze_relaxation_summary(
 
 def _select_cycle(frame: pl.DataFrame, cycle_id: int | None) -> pl.DataFrame:
     if cycle_id is None or "cycle_index" not in frame.columns:
-        return frame.sort("test_time_s")
-    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s")
+        return frame.sort("test_time_s", maintain_order=True)
+    return frame.filter(pl.col("cycle_index") == cycle_id).sort("test_time_s", maintain_order=True)
 
 
 def _sum(values: np.ndarray) -> float:
@@ -493,7 +542,7 @@ def _unavailable_directional_record(
         cycle_scope=cycle_id,
         source_intervals=[],
         provider="BFL",
-        method_name="directional_previous_zoh_energy_voltage_v1",
+        method_name="directional_step_integrals_energy_voltage_v2",
         provider_version=PROVIDER_VERSION,
         applicability_status="not_computable",
         applicability_reasons=[reason],

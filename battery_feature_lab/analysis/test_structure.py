@@ -24,6 +24,7 @@ import polars as pl
 from battery_feature_lab.analysis.operation import _phase_segments
 from battery_feature_lab.analysis.response import _end_drift
 from battery_feature_lab.analysis.schema import AnalysisConfig
+from battery_feature_lab.timing import recorded_median, step_areas, step_support
 
 WEPPNER_HUGGINS = "https://doi.org/10.1149/1.2133112"
 PYPROBE = (
@@ -63,16 +64,21 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
     # The current of the last sample of a charge or discharge run is held for the usual sample interval
     # of that run, not across the gap to the next sample: rests are often logged much more slowly than
     # steps (60 s against 10 s), and holding a 1.5 A step current over such a gap adds 25 mAh per step.
+    sample_dt = dt.copy()
     for phase in phases:
         first, end = phase["start"], phase["end"]
-        if phase["phase"] in ACTIVE and end - first >= 3:
+        timing = phase["timing"]
+        dt[end - 1] = timing["tail_s"]
+        if timing["end_basis"] == "next_sample" and phase["phase"] in ACTIVE and end - first >= 3:
             usual = dt[first : end - 1]
             usual = usual[usual > 0]
             if usual.size:
                 dt[end - 1] = min(dt[end - 1], float(np.median(usual)))
-    zoh = np.nan_to_num(current, nan=0.0) * dt
-    q_signed = np.cumsum(zoh) / 3600.0
-    q_abs = np.cumsum(np.abs(zoh)) / 3600.0
+        dt[first] += timing["head_s"]
+    _, clocks = step_support(phase_frame)
+    areas = step_areas(t, np.nan_to_num(current, nan=0.0), dt, clocks, current, config.rest_current_threshold_a)
+    q_signed = np.cumsum(areas) / 3600.0
+    q_abs = np.cumsum(np.abs(areas)) / 3600.0
     gap_factor = config.policy("pulse_time_gap_factor")
     records = frame["record_index"].to_numpy() if "record_index" in frame.columns else None
     cycle = (
@@ -88,10 +94,10 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
     for number, phase in enumerate(phases):
         i0, i1 = phase["start"], phase["end"]
         last = i1 - 1
-        seg_dt = dt[i0:last] if last > i0 else np.array([])
+        seg_dt = sample_dt[i0:last] if last > i0 else np.array([])
         inner = current[i0 + 1 : last] if i1 - i0 >= 5 else current[i0:i1]
-        i_med = float(np.nanmedian(current[i0:i1]))
-        plateau = float(np.nanmedian(inner)) if inner.size else i_med
+        i_med = recorded_median(current[i0:i1])
+        plateau = recorded_median(inner) if inner.size else i_med
         plateau_cv = (
             float(np.nanstd(inner) / max(abs(plateau), 1e-12)) if inner.size else float("nan")
         )
@@ -109,7 +115,7 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
                 "phase": phase["phase"],
                 "start": i0,
                 "end": i1,
-                "duration_s": float(t[last] + dt[last] - t[i0]),
+                "duration_s": float(np.sum(dt[i0:i1])),
                 "termination": end_reason,
                 "samples": int(i1 - i0),
                 "current_a": plateau,
@@ -420,7 +426,7 @@ def rise_to_plateau(
     n = i.size
     if n < 5:
         return 0, 0.0
-    plateau = float(np.nanmedian(i[n // 2 : n - 1]))
+    plateau = recorded_median(i[n // 2 : n - 1])
     if not np.isfinite(plateau) or plateau == 0.0:
         return 0, 0.0
     along = i * np.sign(plateau)
@@ -494,7 +500,7 @@ def find_pulses(
             reasons.append("current_reaches_plateau_too_late")
         else:
             if rise:
-                plateau = float(np.nanmedian(settled))
+                plateau = recorded_median(settled)
                 plateau_cv = float(np.nanstd(settled) / max(abs(plateau), 1e-12))
             if not np.isfinite(plateau_cv) or plateau_cv > plateau_cv_max:
                 reasons.append("current_not_constant")

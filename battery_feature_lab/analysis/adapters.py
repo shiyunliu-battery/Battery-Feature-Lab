@@ -9,7 +9,6 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 import bds
@@ -19,8 +18,9 @@ import pyprobe
 from pyprobe.filters import Experiment
 
 from battery_feature_lab.analysis.numerics import integrate_previous, reported_delta
-from battery_feature_lab.analysis.writer import artifact_reference
+from battery_feature_lab.analysis.writer import artifact_reference, sha256_file
 from battery_feature_lab.bds_provider import bds_distribution
+from battery_feature_lab.timing import step_areas, step_support
 
 _BDF_TO_CANONICAL = {
     "Test Time / s": "test_time_s",
@@ -47,6 +47,7 @@ _BDF_TO_CANONICAL = {
 
 _BDF_MACHINE_TO_CANONICAL = {
     "test_time_second": "test_time_s",
+    "step_time_second": "step_time_s",
     "voltage_volt": "voltage_v",
     "current_ampere": "current_a",
     "cycle_count": "cycle_index",
@@ -89,17 +90,12 @@ def prepare_input_handoff(
     selected = detect_input_adapter(input_path) if input_adapter == "auto" else input_adapter
     if selected == "bds":
         report_path = output_dir / "bds_conversion_report.json"
-        with TemporaryDirectory(dir=output_dir) as directory:
-            staged_data = Path(directory) / normalized_path.name
-            staged_report = Path(directory) / report_path.name
-            frame, report = convert_with_bds(input_path, staged_data, staged_report)
-            payload = report_dict(report)
-            conformance = _validate_bds_partial_handoff(frame, payload)
-            staged_data.replace(normalized_path)
-            staged_report.replace(report_path)
-            sidecar = staged_data.with_name(staged_data.name + ".conversion-report.json")
-            if sidecar.is_file():
-                sidecar.replace(normalized_path.with_name(sidecar.name))
+        frame, report = convert_with_bds(input_path, normalized_path, report_path)
+        payload = report_dict(report)
+        conformance = _validate_bds_partial_handoff(frame, payload)
+        sidecar = normalized_path.with_suffix(normalized_path.suffix + ".conversion-report.json")
+        if sidecar.is_file() and json.loads(sidecar.read_text(encoding="utf-8")) != payload:
+            raise ValueError("BDS sidecar differs from the conversion report")
         return InputHandoff(
             frame=frame,
             adapter="bds",
@@ -113,8 +109,21 @@ def prepare_input_handoff(
         )
     if selected == "bdf":
         source_report = input_path.with_suffix(input_path.suffix + ".conversion-report.json")
-        if input_path.name == "normalized_data.bdf.parquet" and not source_report.is_file():
-            source_report = input_path.with_name("bds_conversion_report.json")
+        if input_path.name == "normalized_data.bdf.parquet":
+            primary = input_path.with_name("bds_conversion_report.json")
+            manifest = input_path.with_name("analysis_validation.json")
+            if primary.is_file():
+                if source_report.is_file() and json.loads(source_report.read_bytes()) != json.loads(primary.read_bytes()):
+                    raise ValueError("conflicting conversion reports for normalized data")
+                source_report = primary
+            if manifest.is_file():
+                artifacts = json.loads(manifest.read_bytes()).get("artifacts", {})
+                if source_report.is_file() and primary.name not in artifacts:
+                    raise ValueError("untracked conversion report for normalized data")
+                for path in (input_path, primary):
+                    digest = artifacts.get(path.name, {}).get("sha256")
+                    if digest and (not path.is_file() or sha256_file(path) != digest):
+                        raise ValueError(f"{path.name} does not match analysis_validation.json")
         if source_report.is_file():
             _require_charge_positive_current(json.loads(source_report.read_text(encoding="utf-8")))
         report_path = output_dir / "bdf_validation_report.json"
@@ -747,14 +756,19 @@ def _net_capacity(
             flags.append("reported_capacity_columns_have_missing_values")
         flags.extend(charge_flags + discharge_flags)
 
-    increments = np.zeros(len(time), dtype=float)
-    if len(time) >= 2:
-        dt = np.diff(time)
-        valid = np.isfinite(dt) & (dt > 0) & np.isfinite(current[:-1])
-        increments[1:] = np.where(valid, current[:-1] * dt / 3600.0, 0.0)
+    edges, clocks = step_support(frame)
+    # Net capacity is sampled at the actual timestamps. Split each gap at
+    # the next step origin, including a delayed first reading only once.
+    amps = np.where(np.isfinite(current), current, 0.0)
+    head = amps * (time - edges[:-1])
+    increments = head.copy()
+    areas = step_areas(time, amps, np.maximum(np.diff(edges), 0), clocks, current)
+    increments[1:] += areas[:-1] - head[:-1]
+    increments /= 3600.0
     integrated, interval = integrate_previous(
         time,
         current,
+        support=edges,
         scale=1.0 / 3600.0,
         sampling_interval_outlier_factor=sampling_interval_outlier_factor,
     )
@@ -762,4 +776,5 @@ def _net_capacity(
         flags.append("capacity_not_computable")
     if interval.sampling_interval_outlier_count:
         flags.append("capacity_includes_sampling_interval_outlier")
-    return np.cumsum(increments), "zoh_previous_v1", sorted(set(flags))
+    method = "step_clock_trapezoid" if any(v is not None for v in clocks.values()) else "zoh_previous_v1"
+    return np.cumsum(increments), method, sorted(set(flags))

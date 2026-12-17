@@ -524,3 +524,46 @@ def test_native_bdf_path_writes_native_report_and_never_calls_bds(
     ]
     assert validation_payload["provider_calls"][0]["provider"] == "batterydf"
     assert validation_payload["recomputation"]["bdf_validator_passed"] is True
+
+
+def test_reuse_replaces_optional_sidecar_only_after_validation(vendor_csv, tmp_path, monkeypatch):
+    out = tmp_path / "run"
+    clean = bfl.analyze(vendor_csv, tmp_path / "clean")
+    sidecar = out / "normalized_data.bdf.parquet.conversion-report.json"
+    original = adapters.bds.convert
+
+    def with_sidecar(source, output_path, **kwargs):
+        report = original(source, output_path, **kwargs)
+        adjacent = output_path.with_name(sidecar.name)
+        report.metadata["report_outputs"] = {"json": str(adjacent)}
+        report.write_json(adjacent)
+        return report
+
+    with monkeypatch.context() as patch:
+        patch.setattr(adapters.bds, "convert", with_sidecar)
+        bfl.analyze(vendor_csv, out)
+    assert sidecar.is_file()
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    with monkeypatch.context() as patch:
+        patch.setattr(compiler, "validate_payload", lambda *_: ["late validation failure"])
+        with pytest.raises(ValueError, match="late validation failure"):
+            bfl.analyze(vendor_csv, out)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+    replace = Path.replace
+
+    def interrupt(path, target):
+        if target == out / "analysis_results.json" and path.parent.name != "previous":
+            raise OSError("interrupted publish")
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt)
+        with pytest.raises(OSError, match="interrupted publish"):
+            bfl.analyze(vendor_csv, out)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+    result = bfl.analyze(vendor_csv, out)
+    assert set(out.iterdir()) == set(result.files)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {p.name: p.read_bytes() for p in clean.files}
+    sidecar.write_bytes(before[sidecar.name])
+    with pytest.raises(ValueError, match="conflicting conversion reports"):
+        bfl.analyze(result.normalized_data_path, tmp_path / "readback", input_adapter="bdf")

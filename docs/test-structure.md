@@ -10,6 +10,56 @@ curve against state of charge. Those belong to tools that take the time series f
 Every threshold below is a first-choice default in `DEFAULT_ANALYSIS_POLICY` (`analysis_policy` overrides it) and
 awaits domain review. Nothing here is calibrated against a reference.
 
+## Time at a step change
+
+A numbered step starts again when the tester advances its cycle counter, even if the
+step number and current direction stay the same. This preserves repeated drive profiles
+within one recording. Files without a step column keep their phase boundaries.
+
+For numbered steps the origin is the first test time minus the first step time, bounded by the
+previous reading. A finite, nonnegative step clock must advance monotonically and its origin
+must stay consistent within 20 ms. A phase change inside one step never restarts this clock.
+Missing or inconsistent clocks retain the sample boundary. A long or unverifiable fallback
+hold carries `unverified_boundary_hold`. The pulse search keeps its existing cap on such active
+tails when the clock is unavailable.
+
+Each phase interval retains the inclusive record bounds, first and last sample times, and
+`support_start_time_s` through the exclusive `end_time_s`. The timing fields show the sample span,
+tester elapsed time and unobserved head and tail separately. The sample trapezoid uses neither
+extension. The step-clock ZOH estimates the head with the first sample and stops at the last
+reading. The full ZOH also holds the final value to the next origin for contiguous file totals.
+A one-sample estimate cannot establish a sample trapezoid.
+
+Within a verified step, directional throughput and energy use trapezoids between
+same-direction active samples. This reduces the bias from holding a high current
+throughout a sparsely logged taper. Rest transitions, reversals and missing or rejected
+step clocks keep the previous hold. The first sample estimates the unlogged head.
+The last sample estimates the handover for window totals. `step_clock_trapezoid_capacity`
+stops at the final reading and `supported_trapezoid_capacity` includes the handover.
+The corresponding energy fields use the same bounds. The measured counter change
+within the segment is separate from `reported_capacity_since_previous`, which requires
+a nondecreasing directional counter and records the preceding baseline. The latter
+may include a handover. Neither estimate recovers the unobserved waveform.
+
+For a charge or discharge with an unlogged start, use the preceding counter baseline only
+when it lies at the verified origin or the preceding current was zero and is held at zero
+until the origin. This comparison ends at the last sample of the phase, even if the numbered
+step continues. Timing records the baseline, handover and comparison span (`since_previous`).
+Otherwise compare the trapezoid and counter between paired logged readings (`logged`).
+`integral_differs_from_tester_counter` marks a difference above 5 % of the counter and 1 mAh,
+for example a short burst between readings logged every 60 s, or a counter that did not follow
+this direction. Directional summaries add the counter totals, restarting where a step or cycle
+resets the counter. A counter that decreases inside a step gives no total.
+
+## Dynamic steps
+
+After excluding rests, a numbered step stays one `dynamic` phase when the active current changes
+direction at least ten times with at least 5 % of active samples in each direction, or jumps
+by more than 5 % of its peak magnitude at least twenty times. The shape rule is shared with
+`identify()`. The larger of the analysis and derived rest thresholds suppresses noise around zero. A dynamic
+phase's integrals are throughputs in both directions. Capacity curves, pulses and profiles
+use charge and discharge phases only.
+
 ## What a pulse test is
 
 A step is a pulse candidate when it is a constant-current step (plateau coefficient of variation at most 0.05),

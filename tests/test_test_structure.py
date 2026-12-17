@@ -324,9 +324,13 @@ def test_pulse_blocks_say_which_pulses_rose_to_their_plateau():
         (syn.ramped_pulse_file(pulses=4, ramp_fractions=RISE), 4, 0.5 * len(RISE)),
         (syn.hppc_file(soc_levels=5), 0, 0.0),
     ):
-        (block, *_) = [
-            r["attributes"] for r in analyze_test_structure(frame, CONFIG, cell_id="synthetic")
-            if r["record_type"] == "operation.pulse_block"
-        ]
+        records = analyze_test_structure(frame, CONFIG, cell_id="synthetic")
+        block = next(r["attributes"] for r in records if r["record_type"] == "operation.pulse_block")
+        pulses = [r for r in records if r["record_type"] == "response.pulse_dc_resistance"]
+        assert pulses
+        for pulse in pulses:
+            interval = pulse["source_intervals"][0]
+            assert interval["start_row"] < pulse["attributes"]["pulse_start_row"] <= interval["end_row"]
+        assert pulses[0]["attributes"]["rise_s"] == pytest.approx(longest)
         assert block["pulses_with_current_rise"] == rising
         assert block["longest_current_rise_s"] == pytest.approx(longest)

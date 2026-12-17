@@ -12,6 +12,7 @@ import numpy as np
 import polars as pl
 
 from battery_feature_lab.analysis.schema import make_record, metric
+from battery_feature_lab.timing import step_support
 
 RECORD_TYPE = "response.reported_cycle_capacity"
 _DIRECTIONS = ("charge", "discharge")
@@ -152,10 +153,12 @@ def _integrate_matched_cycle(
     current = ordered["current_a"].cast(pl.Float64).to_numpy()
     if np.any(dt < 0) or not np.all(np.isfinite(dt)) or not np.all(np.isfinite(current)) or not np.any(dt > 0):
         return {}, "invalid_sample_clock_or_current"
+    edges, _ = step_support(ordered)
+    edges[0] = ordered["test_time_s"][0]  # matched sample window only
     integrals = {}
     for direction in _DIRECTIONS:
         rate = np.maximum(current if direction == "charge" else -current, 0.0)
-        left = float(np.dot(rate[:-1], dt) / 3600.0)
+        left = float(np.dot(rate, np.diff(edges)) / 3600.0)
         trapezoid = float(np.dot((rate[:-1] + rate[1:]) / 2.0, dt) / 3600.0)
         integrals[direction] = (left, abs(left - trapezoid))
     return integrals, None

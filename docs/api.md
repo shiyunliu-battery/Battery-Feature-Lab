@@ -21,6 +21,15 @@ python -m pip install ".[ai]"   # OpenAI example notebook
 
 For repository development, clone the project and run `uv sync --extra dev`.
 
+## Reusing analysis output
+
+Use a dedicated output folder for each writer. Reusing it stages a complete run before
+replacing the previous artifacts, including removal of a superseded optional conversion
+report. The six paths in `result.files` are the analysis contract. BDS may also write
+`normalized_data.bdf.parquet.conversion-report.json` as auxiliary metadata. If present,
+it must agree with `bds_conversion_report.json`. Readback checks the normalized file and conversion report against the validation
+manifest when present. Conflicting reports stop the analysis.
+
 ## Programme identification
 
 For a quick inventory, pass the original Polars frame from BDS. Check the source units
@@ -46,9 +55,12 @@ tests = bfl.detect_tests(
   Row bounds are zero-based and inclusive. Missing current stays unknown. Pass
   `IdentificationSettings(rest_threshold_A=...)` to override the scale-based rest threshold.
   Optional `members` maps each pack group to a mapping of member names to frame columns.
-- `identify_steps(segments)` uses the serialized segments, including repeated step
-  numbers, to propose steps and end conditions for review. A timed pulse is insufficient
-  evidence for an HPPC protocol. Step proposals do not assert the experimenter's intent.
+- `identify_steps(segments, current_tolerance_rel=0.02)` groups each step's occurrences
+  by direction, measured control, level and pulse timing. Each group's `ordinals` count
+  from 1 within that step and file. When groups differ, inspect `variants` for their
+  individual proposals. The parent has no representative setpoint. A repeated pair
+  of opposite pulses followed by a longer discharge with varying end voltage suggests
+  an SOC adjustment. Confirm the programme and limits before treating it as HPPC.
 - `detect_tests` applies ordered rules supplied by the caller. It returns the matching
   types and evidence in rule order. Provide `current_label` for common current levels across
   files, `nominal_capacity_ah` for C-rates and `structure_records=bfl.test_structure(result.records)`
@@ -93,7 +105,7 @@ six-file write contract.
 | Parameter | Type | Description |
 |---|---|---|
 | `input_path` | `str | Path` | Raw cycler export or native formal-BDF artifact. |
-| `output_dir` | `str | Path` | Clean run directory. BFL refuses unrelated/stale files. |
+| `output_dir` | `str | Path` | Dedicated run directory. BFL refuses unrelated files and incompatible adapters. |
 | `input_adapter` | `str` | `auto`, `bds`, or `bdf`. Prefer an explicit adapter in production. |
 | `cell_id` | `str | None` | Explicit downstream identity; otherwise source stem. |
 | `nominal_capacity_ah` | `float | None` | Positive declared capacity reference. Enables C-rate/SOC-dependent paths only when other gates pass. |
