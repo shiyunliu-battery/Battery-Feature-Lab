@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.14.3.dev0 — Unreleased
+## 0.14.3 - 2026-12-17
 
 - Preserve recorded precision and report positive sampling intervals, ties and
   the last interval separately. Identify the source records of isolated long intervals.
