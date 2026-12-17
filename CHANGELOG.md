@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- ICA and DVA are now opt-in for time-series analysis. Use `run_ica=True` or
+  `run_dva=True` in Python, or `--ica` or `--dva` with `bfl analyze`. Both options
+  can be combined. Unrequested curves are omitted from the evidence and summary.
+
 ## 0.14.3 - 2026-12-17
 
 - Preserve recorded precision and report positive sampling intervals, ties and

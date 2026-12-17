@@ -126,9 +126,14 @@ class AnalysisConfig:
     sampling_interval_outlier_factor: float = 5.0
     analysis_policy: dict[str, float] = field(default_factory=dict)
     voltage_limits_v: tuple[float, float] | None = None
+    run_ica: bool = False
+    run_dva: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "output_dir", Path(self.output_dir))
+        for name in ("run_ica", "run_dva"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean")
         supplied_policy: Mapping[str, Any] = self.analysis_policy
         unknown_policy = sorted(set(supplied_policy) - set(DEFAULT_ANALYSIS_POLICY))
         if unknown_policy:
@@ -246,6 +251,10 @@ class AnalysisConfig:
             raise ValueError(
                 "sampling_interval_outlier_factor must be finite and greater than one"
             )
+
+    @property
+    def requested_derivatives(self) -> tuple[str, ...]:
+        return tuple(kind for kind, run in (("ica", self.run_ica), ("dva", self.run_dva)) if run)
 
     def policy(self, name: str) -> float:
         """Return one validated, versioned default or caller override."""

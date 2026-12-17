@@ -583,8 +583,9 @@ def analyze_ica_dva(
     cycle_id: int | None,
     provider_calls: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Create complete PyProBE LEAN ICA and DVA curves for eligible phases."""
+    """Create only the requested PyProBE LEAN curves for eligible phases."""
 
+    kinds = config.requested_derivatives
     if cycle_id is None:
         reason = "no_structurally_complete_representative_cycle"
         return [
@@ -598,7 +599,7 @@ def analyze_ica_dva(
                 reason=reason,
                 version=pyprobe.__version__,
             )
-            for kind in ("ica", "dva")
+            for kind in kinds
         ]
 
     selected = _select_cycle(frame, cycle_id)
@@ -615,7 +616,7 @@ def analyze_ica_dva(
         sub = selected.slice(segment["start"], segment["end"] - segment["start"])
         py_sub = selected_py.slice(segment["start"], segment["end"] - segment["start"])
         reasons = _diagnostic_ineligibility(sub, py_sub, reference_capacity, config=config)
-        for kind in ("ica", "dva"):
+        for kind in kinds:
             record_type = f"response.{kind}_curve"
             record_id = f"{record_type}:{cycle_key(cycle_id)}:{segment['phase']}"
             if reasons:
@@ -785,7 +786,7 @@ def analyze_ica_dva(
                     )
                 )
     if not records:
-        for kind in ("ica", "dva"):
+        for kind in kinds:
             records.append(
                 _provider_unavailable_record(
                     record_id=f"response.{kind}_curve:{cycle_key(cycle_id)}:unavailable",

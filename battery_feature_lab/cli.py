@@ -22,6 +22,8 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--cell-id")
     command.add_argument("--nominal-capacity-ah", type=float)
     command.add_argument("--representative-cycle", type=int)
+    command.add_argument("--ica", action="store_true", help="Compute incremental capacity (dQ/dV).")
+    command.add_argument("--dva", action="store_true", help="Compute differential voltage (dV/dQ).")
     command.add_argument("--declared-protocol-name")
     command.add_argument(
         "--voltage-column",
@@ -99,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
         cell_id=args.cell_id,
         nominal_capacity_ah=args.nominal_capacity_ah,
         representative_cycle=args.representative_cycle,
+        run_ica=args.ica,
+        run_dva=args.dva,
         declared_protocol_name=args.declared_protocol_name,
         formation_cycles_to_exclude=args.formation_cycles_to_exclude,
         reference_window_size=args.reference_window_size,

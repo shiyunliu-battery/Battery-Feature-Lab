@@ -83,6 +83,8 @@ bfl.analyze(
     cell_id=None,
     nominal_capacity_ah=None,
     representative_cycle=None,
+    run_ica=False,
+    run_dva=False,
     declared_protocol_name=None,
     formation_cycles_to_exclude=1,
     reference_window_size=4,
@@ -110,6 +112,8 @@ six-file write contract.
 | `cell_id` | `str | None` | Explicit downstream identity; otherwise source stem. |
 | `nominal_capacity_ah` | `float | None` | Positive declared capacity reference. Enables C-rate/SOC-dependent paths only when other gates pass. |
 | `representative_cycle` | `int | None` | Explicit source cycle for cycle-scoped diagnostics. |
+| `run_ica` | `bool` | Request incremental capacity (dQ/dV). Default `False`. |
+| `run_dva` | `bool` | Request differential voltage (dV/dQ). Default `False`. |
 | `declared_protocol_name` | `str | None` | Caller declaration. BFL never infers a named protocol. |
 | `formation_cycles_to_exclude` | `int` | Number of earliest source cycle IDs excluded before evolution filtering. |
 | `reference_window_size` | `int` | Maximum complete comparable cycles in the capacity reference median. |
@@ -245,6 +249,8 @@ Common options:
 --cell-id TEXT
 --nominal-capacity-ah FLOAT
 --representative-cycle INTEGER
+--ica
+--dva
 --declared-protocol-name TEXT
 --voltage-column TEXT
 --temperature-column TEXT
@@ -263,6 +269,27 @@ bfl analyze cell.xlsx \
 ```
 
 The CLI prints the six generated paths on success.
+
+### Optional ICA and DVA
+
+Request either diagnostic independently, or set both options to run both.
+
+```python
+bfl.analyze("cell.csv", run_ica=True)
+```
+
+```console
+bfl analyze cell.csv --dva
+```
+
+The evidence configuration records both choices. An unrequested diagnostic produces no
+curve record or differentiation call. A requested diagnostic still needs an eligible phase
+in a representative cycle. If the inputs are unsuitable, its record explains why it is
+`not_computable`. Ordinary voltage versus capacity curves remain available by default.
+
+PyProBE 2.6.1 can allocate a large dense matrix on fine grids. The longest uniformly
+sampled section can cover only part of the phase, and sparse bins can attenuate peaks.
+Check coverage and integrated capacity before interpreting ICA amplitudes.
 
 ## Record families
 
