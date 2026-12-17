@@ -26,6 +26,37 @@ from battery_feature_lab.analysis.schema import (
 from battery_feature_lab.timing import INTEGRATION_BASIS, step_areas, step_support
 
 PYPROBE_REFERENCE = "https://doi.org/10.21105/joss.07474"
+
+
+def _tester_total(frame: pl.DataFrame, column: str) -> tuple[float | None, str | None]:
+    """The total a directional tester counter recorded over the window, and the reason when there is none.
+
+    Increments are summed. A decrease restarts the sum where the step or cycle number changes (a tester
+    schedule can reset its counters there); a decrease inside a step means the counter did not follow this
+    direction, so no total is given. When the window starts the file, the first reading is included: the
+    tester counts from its step origin, before the first logged record. A later window cannot tell its first
+    reading from charge counted before it, so it starts from that reading.
+    """
+    if column not in frame.columns:
+        return None, "channel_absent"
+    values = frame[column].cast(pl.Float64, strict=False).to_numpy()
+    if values.size < 2 or not np.all(np.isfinite(values)):
+        return None, "counter_has_missing_values"
+    steps = np.diff(values)
+    boundary = np.zeros(steps.size, dtype=bool)
+    for name in ("step_index", "cycle_index"):
+        if name in frame.columns:
+            index = frame[name].cast(pl.Float64, strict=False).to_numpy()
+            known = np.isfinite(index) & (index >= 0)
+            boundary |= known[1:] & known[:-1] & (index[1:] != index[:-1])
+    decrease = steps < -1e-9
+    reset = boundary & decrease
+    if np.any(decrease & ~reset):
+        return None, "counter_decreases_within_step"
+    first = values[0] if "_source_row" not in frame.columns or frame["_source_row"][0] == 0 else 0.0
+    return float(first + np.sum(np.where(reset, values[1:], np.maximum(steps, 0.0)))), None
+
+
 def analyze_directional_energy(
     frame: pl.DataFrame,
     *,
@@ -93,6 +124,13 @@ def analyze_directional_energy(
         flags.append("charge_or_discharge_direction_missing")
     if balance is not None and not balanced:
         flags.append("directional_throughput_imbalance")
+    tester = {direction: _tester_total(selected, f"{direction}_capacity_ah") for direction in ("charge", "discharge")}
+    for direction, integral in (("charge", charge_ah), ("discharge", discharge_ah)):
+        total = tester[direction][0]
+        if total is not None and abs(integral - total) > max(
+            config.policy("capacity_agreement_fraction") * total, config.policy("counter_agreement_floor_ah")
+        ):
+            flags.append(f"{direction}_throughput_differs_from_tester_counter")
 
     rows = selected["_source_row"].to_numpy()
     source_records = (
@@ -133,6 +171,8 @@ def analyze_directional_energy(
             },
         },
         metrics={
+            "tester_charge_throughput": metric(tester["charge"][0], "Ah", reason=tester["charge"][1]),
+            "tester_discharge_throughput": metric(tester["discharge"][0], "Ah", reason=tester["discharge"][1]),
             "zoh_charge_throughput": metric(_sum(current[charge] * dt[charge]) / 3600, "Ah"),
             "zoh_discharge_throughput": metric(-_sum(current[discharge] * dt[discharge]) / 3600, "Ah"),
             "charge_throughput": metric(charge_ah, "Ah"),

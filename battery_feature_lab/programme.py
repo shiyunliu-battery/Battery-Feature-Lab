@@ -38,10 +38,11 @@ def _transition(occurrences: list[dict]) -> bool:
 
 
 def _how_it_ends(occurrences: list[dict]) -> tuple[str, float] | None:
-    """How a repeated constant-current step ends, from all its occurrences, when its end voltages differ (a step that
-    ends on a voltage ends at the same one each time): ("time", seconds) when at least three quarters of the
-    occurrences ran the same whole number of seconds by the source's step clock (the rest ended early on another
-    limit); ("charge", Ah) when every occurrence moved the same charge to 0.5 %; else None."""
+    """Describe a pattern in the recorded endings. Only the programme establishes a limit.
+
+    For differing end voltages, report the common whole-second duration (at least
+    three quarters of repeats) or a common transferred charge (within 0.5%).
+    """
     if len(occurrences) < 2:
         return None
     ends = [o["v_end"] for o in occurrences if o.get("v_end") is not None]

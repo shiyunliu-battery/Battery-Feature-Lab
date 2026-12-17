@@ -327,3 +327,39 @@ def test_dominant_mode_fraction_policy_changes_window_gate() -> None:
     assert default_window["attributes"]["dominant_active_mode"] == "constant_current_like"
     assert strict_window["attributes"]["dominant_active_mode"] is None
     assert strict_window["attributes"]["dominant_mode_minimum_classified_active_fraction"] == 0.8
+
+
+@pytest.mark.parametrize("failed", ["constant_current", "constant_voltage"])
+def test_independent_mode_filter_failure(monkeypatch, failed):
+    from types import SimpleNamespace
+
+    from battery_feature_lab.analysis import operation
+
+    def fail():
+        raise ValueError("filter failed")
+
+    provider = SimpleNamespace(constant_current=lambda: SimpleNamespace(data=pl.DataFrame()),
+                               constant_voltage=lambda: SimpleNamespace(data=pl.DataFrame({"v": [1]})))
+    setattr(provider, failed, fail)
+    monkeypatch.setattr(operation, "pyprobe_experiment", lambda _: provider)
+    monkeypatch.setattr(operation, "_pyprobe_modal_reference_defined", lambda *_: True)
+    frame = pl.DataFrame({"current_a": [1.0] * 10, "test_time_s": range(10)})
+    segment = {"start": 0, "end": 10, "phase": "charge", "source_interval": {}, "flags": []}
+    calls = []
+    mode, details, flags = operation._mode_for_segment(
+        frame, frame, segment, [], calls, operation._mode_policy_values(AnalysisConfig())
+    )
+    expected = {"constant_current": 0, "constant_voltage": 1}
+    expected[failed] = None
+    assert details["pyprobe_candidate_rows"] == expected
+    assert mode == "unmatched" and flags == ["provider_error"]
+    assert {call["method"] for call in calls if call["status"] == "error"} == {failed}
+
+
+def test_outlier_references_recorded_endpoints():
+    frame = pl.DataFrame({"test_time_s": [0.0, 1.0, 2.0805, 31.0, 32.0, 33.0],
+                          "current_a": [1.0] * 6, "record_index": range(101, 107), "_source_row": range(6)})
+    result = _exposure_record(frame, AnalysisConfig(), "cell", None)
+    assert result["attributes"]["sampling_interval_outliers"] == [
+        {"start_record": 103, "end_record": 104, "start_time_s": 2.0805, "end_time_s": 31.0}
+    ]

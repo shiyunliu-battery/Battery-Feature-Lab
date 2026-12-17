@@ -24,7 +24,7 @@ import polars as pl
 from battery_feature_lab.analysis.operation import _phase_segments
 from battery_feature_lab.analysis.response import _end_drift
 from battery_feature_lab.analysis.schema import AnalysisConfig
-from battery_feature_lab.timing import step_areas, step_support
+from battery_feature_lab.timing import recorded_median, step_areas, step_support
 
 WEPPNER_HUGGINS = "https://doi.org/10.1149/1.2133112"
 PYPROBE = (
@@ -96,8 +96,8 @@ def build_signal(frame: pl.DataFrame, config: AnalysisConfig) -> dict[str, Any]:
         last = i1 - 1
         seg_dt = sample_dt[i0:last] if last > i0 else np.array([])
         inner = current[i0 + 1 : last] if i1 - i0 >= 5 else current[i0:i1]
-        i_med = float(np.nanmedian(current[i0:i1]))
-        plateau = float(np.nanmedian(inner)) if inner.size else i_med
+        i_med = recorded_median(current[i0:i1])
+        plateau = recorded_median(inner) if inner.size else i_med
         plateau_cv = (
             float(np.nanstd(inner) / max(abs(plateau), 1e-12)) if inner.size else float("nan")
         )
@@ -426,7 +426,7 @@ def rise_to_plateau(
     n = i.size
     if n < 5:
         return 0, 0.0
-    plateau = float(np.nanmedian(i[n // 2 : n - 1]))
+    plateau = recorded_median(i[n // 2 : n - 1])
     if not np.isfinite(plateau) or plateau == 0.0:
         return 0, 0.0
     along = i * np.sign(plateau)
@@ -500,7 +500,7 @@ def find_pulses(
             reasons.append("current_reaches_plateau_too_late")
         else:
             if rise:
-                plateau = float(np.nanmedian(settled))
+                plateau = recorded_median(settled)
                 plateau_cv = float(np.nanstd(settled) / max(abs(plateau), 1e-12))
             if not np.isfinite(plateau_cv) or plateau_cv > plateau_cv_max:
                 reasons.append("current_not_constant")

@@ -98,6 +98,9 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "voltage_limit_tolerance_v": 0.02,
     "soc_anchor_min_run_fraction": 0.5,
     "capacity_agreement_fraction": 0.05,
+    # A phase integral and the tester counter over the same span disagree when they differ by more than
+    # capacity_agreement_fraction of the counter and by more than this charge (sparse logging misses current).
+    "counter_agreement_floor_ah": 0.001,
     # Fixed-time DC resistance of a pulse at 0.1 s: the current of the samples that bracket 0.1 s must be within
     # this fraction of the pulse current.
     "dcir_plateau_tolerance": 0.05,

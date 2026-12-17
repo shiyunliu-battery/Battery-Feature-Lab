@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from itertools import pairwise
+from statistics import median
 from typing import Any
 
 import numpy as np
@@ -28,7 +30,19 @@ from battery_feature_lab.analysis.schema import (
     make_record,
     metric,
 )
-from battery_feature_lab.timing import INTEGRATION_BASIS, step_areas, step_support
+from battery_feature_lab.identification import (
+    IdentificationSettings,
+    current_scale,
+    current_shape,
+    derived_rest_threshold,
+)
+from battery_feature_lab.timing import (
+    INTEGRATION_BASIS,
+    recorded_difference,
+    recorded_median,
+    step_areas,
+    step_support,
+)
 
 PYPROBE_REFERENCE = "https://doi.org/10.21105/joss.07474"
 
@@ -87,9 +101,17 @@ def analyze_operation(
         flags = list(segment["flags"])
         observation_columns = _observation_columns(selected, segment["phase"])
         observations = _segment_observations(selected, segment, observation_columns, config)
+        timing = segment["timing"]
         if any(key.endswith("_since_previous") for key in observations):
             index = "record_index" if "record_index" in selected.columns else "_source_row"
-            segment["timing"]["counter_baseline_record"] = int(selected[index][segment["start"] - 1])
+            previous = segment["start"] - 1
+            timing["counter_baseline_record"] = int(selected[index][previous])
+            gap = segment["source_interval"]["support_start_time_s"] - selected["test_time_s"][previous]
+            timing["counter_handover_s"] = float(gap)
+            # A previous hold of zero contributes no charge or energy to the comparison.
+            timing["counter_baseline_aligned"] = gap == 0 or selected["current_a"][previous] == 0
+        if segment["phase"] in {"charge", "discharge"}:
+            _check_counter(observations, timing, flags, config)
         phase_filter_count = phase_filter_counts.get(segment["phase"])
         if segment["phase"] in {"charge", "discharge", "rest"} and phase_filter_count is None:
             flags.append("pyprobe_phase_filter_unavailable_for_qa")
@@ -129,6 +151,7 @@ def analyze_operation(
                         " step_clock_trapezoid_adds_first_sample_over_head;"
                         " supported_trapezoid_also_adds_last_sample_over_tail;"
                         " since_previous_uses_preceding_record_of_same_cycle_and_directional_counter;"
+                        " compare_clock_to_previous_only_at_origin_or_zero_hold_else_use_logged_counter_span;"
                         " reported_accumulators_first_last_finite_sample_in_segment;"
                         " reported_change_requires_non_decreasing_values;"
                         " reconciliation_trapezoid_between_first_and_last_reported_samples_minus_reported_change"
@@ -308,7 +331,7 @@ def _segment_observations(
     absolute = np.abs(current) if current is not None else None
     finite_current = _finite(absolute) if absolute is not None else np.asarray([], dtype=float)
     reason = None if finite_current.size else ("channel_absent" if current is None else "no_finite_samples")
-    for name, function in (("median", np.median), ("min", np.min), ("max", np.max)):
+    for name, function in (("median", recorded_median), ("min", np.min), ("max", np.max)):
         out[f"absolute_current_{name}"] = metric(
             json_number(function(finite_current)) if finite_current.size else None, "A", reason=reason
         )
@@ -336,11 +359,13 @@ def _segment_observations(
                 reason=None if trapezoid is not None else "no_valid_interval",
             )
             timing = segment["timing"]
-            if timing["step_clock_elapsed_s"] is not None and np.all(np.isfinite(values)):
+            # Any phase that opens a step at a validated origin has a known head, also when the step goes on
+            # after it (a discharge that ends in a short charge or rest inside the same step).
+            if timing.get("origin_clock_verified") and np.all(np.isfinite(values)):
                 bounded = (trapezoid or 0.0) + values[0] * timing["head_s"] / 3600
                 if time[-1] > support_time[0]:
                     out[f"step_clock_trapezoid_{kind}"] = metric(float(bounded), unit)
-                if support_end > support_time[0]:
+                if timing["step_clock_elapsed_s"] is not None and support_end > support_time[0]:
                     supported = bounded + values[-1] * timing["tail_s"] / 3600
                     out[f"supported_trapezoid_{kind}"] = metric(float(supported), unit)
         counter = columns[f"reported_{kind}"]
@@ -350,7 +375,7 @@ def _segment_observations(
         # from the within-segment difference, including its actual baseline.
         start = segment["start"]
         if (start and counter in _REPORTED_COLUMNS[kind].get(segment["phase"], ())
-                and segment["timing"]["step_clock_elapsed_s"] is not None
+                and segment["timing"].get("origin_clock_verified")
                 and ("cycle_index" not in frame.columns or frame["cycle_index"][start] == frame["cycle_index"][start - 1])):
             previous = frame[counter].slice(start - 1, 1).cast(pl.Float64, strict=False)[0]
             if previous is not None and np.isfinite(previous) and np.all(np.isfinite(reported)):
@@ -453,6 +478,23 @@ def _mode_policy_values(config: AnalysisConfig) -> dict[str, Any]:
     }
 
 
+def _sample_spacing(times: np.ndarray) -> dict:
+    """Describe consecutive recorded times, excluding any estimated head and tail."""
+    if len(times) < 2 or not np.all(np.isfinite(times)):
+        return {}
+    stamps = (Decimal(str(float(t))) for t in times)
+    deltas = [b - a for a, b in pairwise(stamps)]
+    positive = [dt for dt in deltas if dt > 0]
+    summary = {"sample_ties": deltas.count(0), "last_interval_s": float(deltas[-1])}
+    if positive:
+        summary.update(
+            min_interval_s=float(min(positive)),
+            median_interval_s=float(median(positive)),
+            max_interval_s=float(max(positive)),
+        )
+    return summary
+
+
 def _phase_segments(
     frame: pl.DataFrame,
     threshold: float,
@@ -479,7 +521,6 @@ def _phase_segments(
     times = frame["test_time_s"].cast(pl.Float64).to_numpy()
     rows = frame["_source_row"].to_numpy()
     records = frame["record_index"].to_numpy() if "record_index" in frame.columns else rows
-    phase_change = phases[1:] != phases[:-1]
     if "step_index" in frame.columns:
         source_steps = (
             frame["step_index"]
@@ -488,27 +529,34 @@ def _phase_segments(
             .fill_null(-1)
             .to_numpy()
         )
-        boundary_change = phase_change | (source_steps[1:] != source_steps[:-1])
+        step_change = source_steps[1:] != source_steps[:-1]
         segmentation_basis = "source_step_or_phase_change"
     else:
         source_steps = None
-        boundary_change = phase_change
+        step_change = np.zeros(max(len(phases) - 1, 0), dtype=bool)
         segmentation_basis = "phase_change"
     edges, clocks = step_support(frame)
+    cycle_change = np.zeros_like(step_change)
     if source_steps is not None and "cycle_index" in frame.columns:
         cycle = frame["cycle_index"].cast(pl.Float64, strict=False).to_numpy()
         cycle_change = np.isfinite(cycle[1:]) & np.isfinite(cycle[:-1]) & (cycle[1:] != cycle[:-1])
         cycle_change &= (source_steps[1:] >= 0) & (source_steps[:-1] >= 0)
-        if np.any(cycle_change & ~boundary_change):
-            segmentation_basis = "source_cycle_step_or_phase_change"
-        boundary_change |= cycle_change
+    if source_steps is not None:
+        # A drive cycle is one tester step: keep it whole instead of cutting it at every change of direction.
+        phases = _dynamic_steps(phases, current, source_steps, step_change | cycle_change, threshold)
+    phase_change = phases[1:] != phases[:-1]
+    boundary_change = phase_change | step_change
+    if np.any(cycle_change & ~boundary_change):
+        segmentation_basis = "source_cycle_step_or_phase_change"
+    boundary_change |= cycle_change
     boundaries = np.r_[0, np.flatnonzero(boundary_change) + 1, len(phases)]
     output: list[dict[str, Any]] = []
     for index, (start, end) in enumerate(pairwise(boundaries)):
         end_time = float(edges[end])
-        duration = max(end_time - float(edges[start]), 0.0)
-        head = float(times[start] - edges[start])
-        tail = end_time - float(times[end - 1])
+        # Differences of recorded times keep their written precision (no binary noise).
+        duration = max(recorded_difference(end_time, edges[start]), 0.0)
+        head = recorded_difference(times[start], edges[start])
+        tail = recorded_difference(end_time, times[end - 1])
         flags: list[str] = []
         if head > 0:
             flags.append("estimated_step_head")
@@ -539,11 +587,13 @@ def _phase_segments(
                     int(source_steps[start]) if source_steps is not None else None
                 ),
                 "segmentation_basis": segmentation_basis,
-                "phase_label_basis": phase_label_basis,
+                "phase_label_basis": "numbered_step_current_shape" if phases[start] == "dynamic" else phase_label_basis,
                 "duration_s": duration,
                 "timing": {
-                    "observed_sample_span_s": float(times[end - 1] - times[start]),
+                    "observed_sample_span_s": recorded_difference(times[end - 1], times[start]),
+                    "sampling": _sample_spacing(times[start:end]),
                     "step_clock_elapsed_s": clocks.get(start) if end in clocks or end == len(times) else None,
+                    "origin_clock_verified": clocks.get(start) is not None,
                     "head_s": head,
                     "tail_s": tail,
                     "end_basis": "file_end" if end == len(times) else
@@ -565,6 +615,58 @@ def _phase_segments(
             }
         )
     return output
+
+
+def _check_counter(observations: dict, timing: dict, flags: list[str], config: AnalysisConfig) -> None:
+    """Compare like spans. The logged reconciliation already accounts for missing counter endpoints."""
+    def value(name: str) -> float | None:
+        return observations.get(name, {}).get("value")
+
+    counter = value("reported_capacity_since_previous")
+    integral = value("step_clock_trapezoid_capacity")
+    if timing.get("counter_baseline_aligned") and timing["head_s"] > 0 and counter is not None and integral is not None:
+        delta = integral - counter
+        timing["counter_span"] = "since_previous"
+    else:
+        delta = value("trapezoid_capacity_minus_reported_change")
+        counter = value("reported_capacity_change")
+        if delta is not None:
+            timing["counter_span"] = "logged"
+    floor = config.policy("counter_agreement_floor_ah")
+    if delta is None or counter is None:
+        result = metric(None, "1", reason="no_tester_counter_over_the_same_span")
+    else:
+        result = (metric(delta / counter, "1") if counter > floor
+                  else metric(None, "1", reason="tester_counter_change_below_floor"))
+        if abs(delta) > max(floor, config.policy("capacity_agreement_fraction") * counter):
+            flags.append("integral_differs_from_tester_counter")
+    observations["integral_minus_counter_fraction"] = result
+
+
+def _dynamic_steps(
+    phases: np.ndarray,
+    current: np.ndarray,
+    steps: np.ndarray,
+    change: np.ndarray,
+    threshold: float,
+) -> np.ndarray:
+    """Label each numbered step run that identify() calls dynamic as one ``dynamic`` phase.
+
+    The run is the tester's step within one cycle. The rule is
+    identify()'s, at the larger of the analysis threshold and identify()'s own derived
+    threshold, so that noise around zero in a rest cannot make it dynamic.
+    """
+    out = phases.copy()
+    settings = IdentificationSettings()
+    limit = max(threshold, derived_rest_threshold(current_scale(current), settings))
+    for start, end in pairwise(np.r_[0, np.flatnonzero(change) + 1, len(phases)]):
+        if steps[start] < 0 or end - start <= min(settings.dynamic_sign_changes, settings.dynamic_steps):
+            continue
+        values = current[start:end]
+        values = values[np.isfinite(values)]
+        if values.size and current_shape(values, limit, settings)[0] == "dynamic":
+            out[start:end] = "dynamic"
+    return out
 
 
 def _source_phases(frame: pl.DataFrame) -> np.ndarray | None:
@@ -672,6 +774,8 @@ def _mode_for_segment(
     start, end = segment["start"], segment["end"]
     if segment["phase"] in {"rest", "unknown"}:
         return "unmatched", {}, list(segment["flags"])
+    if segment["phase"] == "dynamic":
+        return "dynamic_current", {}, list(segment["flags"])
     if end - start < int(mode_policy["minimum_sample_count"]):
         flags = list(segment["flags"])
         if not {
@@ -723,62 +827,28 @@ def _mode_for_segment(
         else 0.0
     )
 
-    candidate_counts: dict[str, int | None] = {
-        "constant_current": None if py_frame is None else 0,
-        "constant_voltage": None if py_frame is None else 0,
-    }
-    provider_error: str | None = None
-    if py_frame is None:
-        for name in candidate_counts:
-            calls.append(
-                {
-                    "provider": "PyProBE",
-                    "method": name,
-                    "status": "not_invoked",
-                    "reason": "missing_required_channel:voltage_v",
-                    "source_interval": segment["source_interval"],
-                }
-            )
-    else:
-        py_sub = py_frame.slice(start, end - start)
+    candidate_counts: dict[str, int | None] = {"constant_current": None, "constant_voltage": None}
+    py_sub = py_frame.slice(start, end - start) if py_frame is not None else None
+    exp = None
+    provider_error = False
+    for name, column in PYPROBE_MODE_COLUMNS.items():
+        call = {"provider": "PyProBE", "method": name, "source_interval": segment["source_interval"]}
         try:
-            exp = pyprobe_experiment(py_sub)
-            for name, _current_count in candidate_counts.items():  # noqa: PERF102 - mutation during iteration
-                if not _pyprobe_modal_reference_defined(py_sub, PYPROBE_MODE_COLUMNS[name]):
-                    candidate_counts[name] = None
-                    calls.append(
-                        {
-                            "provider": "PyProBE",
-                            "method": name,
-                            "status": "not_invoked",
-                            "reason": PYPROBE_MODE_UNDEFINED,
-                            "source_interval": segment["source_interval"],
-                        }
-                    )
-                    continue
+            if py_sub is None:
+                call.update(status="not_invoked", reason="missing_required_channel:voltage_v")
+            elif not _pyprobe_modal_reference_defined(py_sub, column):
+                call.update(status="not_invoked", reason=PYPROBE_MODE_UNDEFINED)
+            else:
+                if exp is None:
+                    exp = pyprobe_experiment(py_sub)
                 candidate_counts[name] = int(getattr(exp, name)().data.height)
-                calls.append(
-                    {
-                        "provider": "PyProBE",
-                        "method": name,
-                        "status": "ok",
-                        "rows": candidate_counts[name],
-                        "source_interval": segment["source_interval"],
-                    }
-                )
-        except Exception as exc:  # noqa: BLE001 - provider errors are audit data
-            provider_error = str(exc)
-            calls.append(
-                {
-                    "provider": "PyProBE",
-                    "method": "constant_current/constant_voltage",
-                    "status": "error",
-                    "error": str(exc),
-                    "source_interval": segment["source_interval"],
-                }
-            )
+                call.update(status="ok", rows=candidate_counts[name])
+        except Exception as exc:  # noqa: BLE001 - isolate each provider failure for the audit
+            provider_error = True
+            call.update(status="error", error=str(exc))
+        calls.append(call)
 
-    if provider_error is not None:
+    if provider_error:
         return (
             "unmatched",
             {"pyprobe_candidate_rows": candidate_counts},
@@ -845,7 +915,7 @@ def _window_summary_record(
 ) -> dict[str, Any]:
     """Aggregate thousands of segments into one LLM-ready operating fingerprint."""
 
-    phase_names = ("charge", "discharge", "rest", "unknown")
+    phase_names = ("charge", "discharge", "dynamic", "rest", "unknown")
     mode_names = (
         "constant_current_like",
         "constant_voltage_like",
@@ -872,14 +942,14 @@ def _window_summary_record(
         for name in mode_names
     }
     total_duration = float(sum(phase_duration.values()))
-    active_duration = phase_duration["charge"] + phase_duration["discharge"]
+    active_duration = phase_duration["charge"] + phase_duration["discharge"] + phase_duration["dynamic"]
     active_mode_duration = {
         name: float(
             sum(
                 record["metrics"]["duration"]["value"] or 0.0
                 for record in mode_records
                 if record["attributes"]["mode"] == name
-                and record["attributes"]["phase"] in {"charge", "discharge"}
+                and record["attributes"]["phase"] in {"charge", "discharge", "dynamic"}
             )
         )
         for name in mode_names
@@ -1011,6 +1081,10 @@ def _window_summary_record(
         ),
         "discharge_fraction": metric(
             phase_duration["discharge"] / total_duration if total_duration else None,
+            "1",
+        ),
+        "dynamic_fraction": metric(
+            phase_duration["dynamic"] / total_duration if total_duration else None,
             "1",
         ),
         "unknown_fraction": metric(
@@ -1260,7 +1334,18 @@ def _exposure_record(
                 "end_time_s": float(time[-1]),
             }
         ],
-        attributes={"isolated_single_point_maximum": isolated_max},
+        attributes={
+            "isolated_single_point_maximum": isolated_max,
+            "sampling_interval_outliers": [
+                {
+                    "start_record": int(source_records[i]),
+                    "end_record": int(source_records[i + 1]),
+                    "start_time_s": float(time[i]),
+                    "end_time_s": float(time[i + 1]),
+                }
+                for i in intervals.outlier_indices
+            ],
+        },
         metrics=metrics,
         provider="BFL",
         method_name="duration_weighted_exposure_v2",

@@ -6,6 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from battery_feature_lab.timing import recorded_difference
+
 # Naylor Marlow, Chen & Wu (2024), "Degradation in parallel-connected lithium-ion battery packs under thermal
 # gradients", and its code, Calculate_HPPC_Resistance_Corr.m.
 HPPC_PAPER = "https://doi.org/10.1038/s44172-023-00153-5"
@@ -102,7 +104,7 @@ def _anchor(signal, edge, target_s, rows, voltage_v, current_a, threshold) -> tu
         "baseline_rule": edge["baseline_rule"],
         "baseline_window_s": edge["baseline_window_s"],
         "baseline_test_times_s": signal["t"][edge["baseline"]][[0, -1]].tolist(),
-        "baseline_gap_s": float(edge["onset_time_s"] - signal["t"][edge["baseline"][-1]]),
+        "baseline_gap_s": recorded_difference(edge["onset_time_s"], signal["t"][edge["baseline"][-1]]),
         "baseline_v": edge["baseline_v"],
         "baseline_a": edge["baseline_a"],
         "voltage_v": float(voltage_v),

@@ -2,10 +2,49 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from itertools import pairwise
 
 import numpy as np
 import polars as pl
+
+
+def recorded_difference(later: float, earlier: float) -> float:
+    """``later - earlier`` in decimal, so two recorded values keep their written precision.
+
+    A float's shortest repr is the number as read from the export (3600.0008, 0.024951). Subtracting
+    the doubles instead gives binary noise such as 10.001200000000154 for a step time of 10.0012 s.
+    """
+    return float(Decimal(repr(float(later))) - Decimal(repr(float(earlier))))
+
+
+def recorded_median(values) -> float:
+    """Median of recorded values: the middle value, or the exact decimal mean of the two middle values.
+
+    Missing (non-finite) readings are skipped, as ``np.nanmedian`` does; none left gives NaN.
+    """
+    ordered = np.sort(np.asarray(values, dtype=float))
+    ordered = ordered[np.isfinite(ordered)]
+    if not ordered.size:
+        return float("nan")
+    middle = ordered.size // 2
+    if ordered.size % 2:
+        return float(ordered[middle])
+    return float((Decimal(repr(float(ordered[middle - 1]))) + Decimal(repr(float(ordered[middle])))) / 2)
+
+
+def recorded_interval_median(times) -> float | None:
+    """Median positive interval between consecutive recorded times, kept to the times' written precision."""
+    t = np.asarray(times, dtype=float)
+    gaps = np.diff(t)
+    positive = np.flatnonzero(np.isfinite(gaps) & (gaps > 0))
+    if not positive.size:
+        return None
+    order = positive[np.argsort(gaps[positive], kind="stable")]
+    middle = order.size // 2
+    pick = [order[middle]] if order.size % 2 else [order[middle - 1], order[middle]]
+    exact = [Decimal(repr(float(t[i + 1]))) - Decimal(repr(float(t[i]))) for i in pick]
+    return float(sum(exact) / len(exact))
 
 
 def step_clock_duration(step_time, time, a0: int, b0: int) -> float | None:
@@ -49,7 +88,7 @@ def step_support(frame: pl.DataFrame) -> tuple[np.ndarray, dict[int, float | Non
         clocks[start] = step_clock_duration(elapsed, t, start, end)
         if clocks[start] is not None:
             previous = t[start - 1] if start else 0.0
-            edges[start] = min(t[start], max(previous, t[start] - elapsed[start]))
+            edges[start] = min(t[start], max(previous, recorded_difference(t[start], elapsed[start])))
     return edges, clocks
 
 

@@ -26,7 +26,13 @@ from dataclasses import dataclass, field, fields
 import numpy as np
 import polars as pl
 
-from .timing import step_clock_duration, step_support  # noqa: F401 - public clock helper
+from .timing import (  # noqa: F401 - public clock helper
+    recorded_difference,
+    recorded_interval_median,
+    recorded_median,
+    step_clock_duration,
+    step_support,
+)
 
 LABEL_COLUMNS = (
     "raw:Md",
@@ -124,6 +130,11 @@ class Segment:
     step_time_s: float | None = (
         None  # the source's own step clock at the segment's last sample (see step_clock_duration)
     )
+    first_record_s: float | None = None  # recorded test time of the segment's first row
+    last_record_s: float | None = None  # recorded test time of the segment's last row
+    start_basis: str | None = (
+        None  # 'step clock': start_s is the tester's step origin before the first row; else 'first record'
+    )
 
     def timed(self, pulse_max_s: float) -> bool:
         """Carry the duration in a protocol token for rests and short CC steps."""
@@ -141,23 +152,23 @@ class Segment:
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
         out.update(
-            start_s=sig(self.start_s),
-            duration_s=sig(self.duration_s),
+            start_s=sig(self.start_s, digits=None),
+            duration_s=sig(self.duration_s, digits=None),
             mode=self.mode,
             control=self.control,
             token=self.token,
-            current_A=sig(self.current_A),
+            current_A=sig(self.current_A, digits=None),
         )
         for key in ("end_current_A", "voltage_V"):
             if getattr(self, key) is not None:
-                out[key] = sig(getattr(self, key))
+                out[key] = sig(getattr(self, key), digits=None)
         out.update(
             charge_Ah=sig(self.charge_Ah),
             energy_Wh=sig(self.energy_Wh),
-            v_start=sig(self.v_start),
-            v_end=sig(self.v_end),
-            v_min=sig(self.v_min),
-            v_max=sig(self.v_max),
+            v_start=sig(self.v_start, digits=None),
+            v_end=sig(self.v_end, digits=None),
+            v_min=sig(self.v_min, digits=None),
+            v_max=sig(self.v_max, digits=None),
         )
         if self.missing_current_rows:
             out["missing_current_rows"] = self.missing_current_rows
@@ -166,7 +177,10 @@ class Segment:
         if self.energy_uncovered_s:
             out["energy_uncovered_s"] = sig(self.energy_uncovered_s)
         if self.step_time_s is not None:
-            out["step_time_s"] = sig(self.step_time_s)
+            out["step_time_s"] = sig(self.step_time_s, digits=None)
+        for key in ("first_record_s", "last_record_s", "start_basis"):
+            if getattr(self, key) is not None:
+                out[key] = getattr(self, key)
         for key in ("temperature_mean_C", "temperature_max_C", "sign_changes"):
             if getattr(self, key) is not None:
                 out[key] = sig(getattr(self, key)) if key != "sign_changes" else self.sign_changes
@@ -183,7 +197,7 @@ class Identification:
     settings: IdentificationSettings
 
 
-def sig(x, digits: int = 6):
+def sig(x, digits: int | None = 6):
     """Round to significant digits so that the JSON does not depend on floating-point noise."""
     if x is None:
         return None
@@ -192,7 +206,7 @@ def sig(x, digits: int = 6):
         return None
     if x == 0:
         return 0.0
-    return float(f"{x:.{digits}g}")
+    return x if digits is None else float(f"{x:.{digits}g}")
 
 
 def _column(frame, name: str, dtype=float):
@@ -291,6 +305,43 @@ def _cuts_by_current(
     return [(a, b) for a, b in merged]
 
 
+def current_scale(current: np.ndarray) -> float:
+    a = np.abs(current[np.isfinite(current)])  # missing or non-finite current is missing, not zero
+    scale = float(np.percentile(a, 99)) if a.size else 0.0
+    return scale if scale > 0 else (float(a.max()) if a.size else 0.0)
+
+
+def derived_rest_threshold(scale: float, settings: IdentificationSettings) -> float:
+    return max(settings.rest_fraction * scale, settings.rest_floor_A)
+
+
+def current_shape(
+    current: np.ndarray, threshold: float, settings: IdentificationSettings | None = None
+) -> tuple[str, int, int, int]:
+    """Classify one segment's finite currents as ``rest``, ``dynamic`` or ``active``.
+
+    Returns the class, the direction changes among the active samples and the counts of
+    charge and discharge samples. This is the rule identify() applies to each segment,
+    shared so that an analysis keeps a tester step whole whenever identify() calls it dynamic.
+    """
+    s = settings or IdentificationSettings()
+    aa = np.abs(current)
+    active = aa > threshold
+    signs = np.sign(current[active])
+    changes = int(np.count_nonzero(signs[1:] != signs[:-1])) if signs.size > 1 else 0
+    pos, neg = int(np.count_nonzero(current > threshold)), int(np.count_nonzero(current < -threshold))
+    steps_big = (
+        int(np.count_nonzero(np.abs(np.diff(current)) > s.dynamic_step_fraction * aa.max()))
+        if aa.size > 1
+        else 0
+    )
+    if float(np.median(aa)) <= threshold and (pos + neg) <= 0.5 * current.size:
+        return "rest", changes, pos, neg
+    if (changes >= s.dynamic_sign_changes and min(pos, neg) >= 0.05 * (pos + neg)) or steps_big >= s.dynamic_steps:
+        return "dynamic", changes, pos, neg
+    return "active", changes, pos, neg
+
+
 def _join_dynamic(
     runs: list[tuple[int, int]], time: np.ndarray, s: IdentificationSettings
 ) -> tuple[list[tuple[int, int]], int]:
@@ -336,28 +387,28 @@ def _control(current: np.ndarray, voltage: np.ndarray, s: IdentificationSettings
     """(control, set-point |I|, end |I| or None, held voltage or None) of a charge or discharge segment."""
     a = np.abs(current)
     n = a.size
-    med = float(np.median(a))
+    med = recorded_median(a)  # a recorded level, without binary noise from averaging two samples
     if n < 4 or med == 0:
         return "CC", med, None, None
     if (_pct(a, 95) - _pct(a, 5)) / med <= s.cc_spread:
         return "CC", med, None, None
     finite_v = voltage[np.isfinite(voltage)]
     if finite_v.size and _pct(finite_v, 95) - _pct(finite_v, 5) <= s.cv_spread_V:
-        return "CV", float(a[-1]), float(a[-1]), float(np.median(finite_v))
+        return "CV", float(a[-1]), float(a[-1]), recorded_median(finite_v)
     head = float(np.median(a[: max(3, n // 10)]))
     below = np.flatnonzero(a < 0.95 * head)
     if below.size and below[0] >= 3:
         k = int(below[0])
         cc, tail = a[:k], voltage[k:]
         tail = tail[np.isfinite(tail)]
-        cc_med = float(np.median(cc))
+        cc_med = recorded_median(cc)
         if (
             cc_med > 0
             and (_pct(cc, 95) - _pct(cc, 5)) / cc_med <= s.cc_spread
             and tail.size
             and _pct(tail, 95) - _pct(tail, 5) <= 2 * s.cv_spread_V
         ):
-            return "CC-CV", cc_med, float(a[-1]), float(np.median(tail))
+            return "CC-CV", cc_med, float(a[-1]), recorded_median(tail)
     return "varying", med, None, None
 
 
@@ -382,13 +433,11 @@ def identify(
     n = len(time)
     if not n or not np.all(np.isfinite(time)) or np.any(np.diff(time) < 0):
         raise ValueError("identify requires finite, nondecreasing test_time_s in source order")
-    a = np.abs(current[np.isfinite(current)])  # missing or non-finite current is missing, not zero
-    scale = float(np.percentile(a, 99)) if a.size else 0.0
-    scale = scale if scale > 0 else (float(a.max()) if a.size else 0.0)
+    scale = current_scale(current)
     threshold = (
         s.rest_threshold_A
         if s.rest_threshold_A is not None
-        else max(s.rest_fraction * scale, s.rest_floor_A)
+        else derived_rest_threshold(scale, s)
     )
     # Float-backed counters can use NaN for an absent ID. Apply the same fallback
     # as for nulls before choosing the cut basis or recording source bounds.
@@ -449,9 +498,7 @@ def identify(
     if joined:
         basis["dynamic_blocks_joined"] = joined
 
-    diffs = np.diff(time)
-    positive = diffs[np.isfinite(diffs) & (diffs > 0)]
-    sampling = float(np.median(positive)) if positive.size else None
+    sampling = recorded_interval_median(time)  # the median positive interval, as written in the export
     gap = s.gap_factor * sampling if sampling else None
 
     member_arrays = {
@@ -468,22 +515,10 @@ def identify(
         if not Ik.size:
             mode, control, setpoint, end_i, held = "unknown", "unknown", None, None, None
         else:
-            aa = np.abs(Ik)
-            med = float(np.median(aa))
-            active = aa > threshold
-            signs = np.sign(Ik[active])
-            changes = int(np.count_nonzero(signs[1:] != signs[:-1])) if signs.size > 1 else 0
-            pos, neg = int(np.count_nonzero(Ik > threshold)), int(np.count_nonzero(Ik < -threshold))
-            steps_big = (
-                int(np.count_nonzero(np.abs(np.diff(Ik)) > s.dynamic_step_fraction * aa.max()))
-                if aa.size > 1
-                else 0
-            )
-            if med <= threshold and (pos + neg) <= 0.5 * Ik.size:
+            shape, changes, pos, neg = current_shape(Ik, threshold, s)
+            if shape == "rest":
                 mode, control, setpoint, end_i, held = "rest", "rest", 0.0, None, None
-            elif (
-                changes >= s.dynamic_sign_changes and min(pos, neg) >= 0.05 * (pos + neg)
-            ) or steps_big >= s.dynamic_steps:
+            elif shape == "dynamic":
                 mode, control, setpoint, end_i, held = (
                     "dynamic",
                     "dynamic",
@@ -496,10 +531,10 @@ def identify(
                 mode = "charge" if pos >= neg else "discharge"
                 control, setpoint, end_i, held = _control(Ik, Vk, s)
         sign = -1.0 if mode == "discharge" else 1.0
-        duration = float(edges[b0] - edges[a0])
+        duration = recorded_difference(edges[b0], edges[a0])
         if b0 == n and clocks.get(a0) is None:
             # Preserve the programme-token convention for recordings without a step clock.
-            duration += sampling or 0.0
+            duration = recorded_difference(duration, -(sampling or 0.0))  # exact sum, as written
         charge, uncovered = _integral(I, t, gap)
         energy, energy_uncovered = _integral(I * V, t, gap)
         power_pairs = int(np.count_nonzero(np.isfinite(I * V))) if I.size else 0
@@ -524,6 +559,9 @@ def identify(
                 energy_uncovered if power_pairs >= 2 and energy_uncovered > uncovered else None
             ),
             step_time_s=clocks.get(a0),
+            first_record_s=float(time[a0]),
+            last_record_s=float(time[b0 - 1]),
+            start_basis="step clock" if edges[a0] != time[a0] else "first record",
             v_start=float(finite_v[0]) if finite_v.size else float("nan"),
             v_end=float(finite_v[-1]) if finite_v.size else float("nan"),
             v_min=float(finite_v.min()) if finite_v.size else float("nan"),

@@ -7,6 +7,8 @@ from typing import Any
 
 import numpy as np
 
+from battery_feature_lab.timing import recorded_difference
+
 
 @dataclass(frozen=True)
 class IntervalData:
@@ -23,6 +25,7 @@ class IntervalData:
     sampling_interval_outlier_count: int
     sampling_interval_outlier_duration_s: float
     max_sampling_interval_outlier_s: float | None
+    outlier_indices: tuple[int, ...] = ()
 
 
 def previous_intervals(
@@ -80,6 +83,7 @@ def previous_intervals(
         excluded_duration_s=max(total - included, 0.0),
         non_positive_interval_count=int(np.sum(np.isfinite(sampling) & (sampling <= 0))),
         median_positive_interval_s=median,
+        outlier_indices=tuple(np.flatnonzero(outliers).tolist()),
         sampling_interval_outlier_count=int(np.sum(outliers)),
         sampling_interval_outlier_duration_s=float(np.sum(sampling[outliers])),
         max_sampling_interval_outlier_s=(
@@ -219,7 +223,7 @@ def reported_delta(
     diffs = np.diff(finite)
     if np.any(diffs < -monotonic_tolerance):
         flags.append("reported_column_not_monotonic")
-    delta = float(finite[-1] - finite[0])
+    delta = recorded_difference(finite[-1], finite[0])  # a counter change keeps the counter's written precision
     if delta < -monotonic_tolerance:
         flags.append("reported_column_negative_delta")
     if flags:

@@ -267,3 +267,141 @@ def test_numbered_step_restarts_when_the_cycle_counter_advances():
     assert [_value(s, "duration") for s in (first, second)] == [2., 2.]
     assert len(_segments(frame.drop("cycle_index"))) == 1
     assert len(_segments(frame.drop("step_index"))) == 1
+
+
+def _drive(cycles: int = 3, samples: int = 120) -> pl.DataFrame:
+    """A CC charge, one tester step of a drive profile with stops and regeneration run in three cycles, a rest."""
+    pattern = [-2.0, -2.0, 0.0, 1.0, -3.0, 0.0]
+    current, steps, cycle = [1.0] * 30, [1] * 30, [1] * 30
+    for number in range(1, cycles + 1):
+        current += [pattern[k % len(pattern)] for k in range(samples)]
+        steps += [2] * samples
+        cycle += [number] * samples
+    current, steps, cycle = current + [0.0] * 20, steps + [3] * 20, cycle + [cycles] * 20
+    n = len(current)
+    return pl.DataFrame({"test_time_s": np.arange(n, dtype=float), "current_a": current, "voltage_v": [3.7] * n,
+                         "step_index": steps, "cycle_index": cycle}).with_row_index("_source_row")
+
+
+def test_a_drive_profile_is_one_dynamic_phase_per_tester_run_as_identify_reports_it():
+    from battery_feature_lab.identification import identify
+
+    frame = _drive()
+    phases = _segments(frame)
+    assert [(p["attributes"]["source_step_index"], p["attributes"]["phase"]) for p in phases] == [
+        (1, "charge"), (2, "dynamic"), (2, "dynamic"), (2, "dynamic"), (3, "rest")]
+    assert [p["source_intervals"][0]["start_row"] for p in phases[1:4]] == [30, 150, 270]
+    assert [s.mode for s in identify(frame).segments] == ["charge", "dynamic", "dynamic", "dynamic", "rest"]
+    # The integral of a dynamic phase is its throughput in both directions.
+    assert _value(phases[1], "trapezoid_capacity") > 0
+
+
+def test_noise_around_zero_does_not_make_a_rest_dynamic():
+    n = 200
+    frame = pl.DataFrame({"test_time_s": np.arange(n, dtype=float), "current_a": [(-1) ** k * 5e-4 for k in range(n)],
+                          "voltage_v": [3.7] * n, "step_index": [1] * n}).with_row_index("_source_row")
+    assert "dynamic" not in {p["attributes"]["phase"] for p in _segments(frame)}
+
+
+def _sparse(burst_ah: float) -> pl.DataFrame:
+    """A rest, then two 4 A discharge steps read every 60 s; the tester counter also holds an unlogged burst."""
+    rows = [  # test time, step time, step, current, discharge counter
+        (0., 0., 1, 0., 0.), (10., 10., 1, 0., 0.),
+        (70., 60., 2, -4., 240 / 3600 + burst_ah), (130., 120., 2, -4., 480 / 3600 + burst_ah),
+        (190., 180., 2, -4., 720 / 3600 + burst_ah), (250., 240., 2, -4., 960 / 3600 + burst_ah),
+        (260., 10., 3, -4., 1000 / 3600 + burst_ah), (320., 70., 3, -4., 1240 / 3600 + burst_ah),
+        (380., 130., 3, -4., 1480 / 3600 + burst_ah),
+    ]
+    names = ("test_time_s", "step_time_s", "step_index", "current_a", "discharge_capacity_ah")
+    frame = pl.DataFrame({name: [row[k] for row in rows] for k, name in enumerate(names)})
+    return frame.with_columns(pl.lit(3.7).alias("voltage_v")).with_row_index("_source_row")
+
+
+@pytest.mark.parametrize("burst_ah", [0.0, 0.2])
+def test_a_burst_between_sparse_readings_is_flagged_against_the_tester_counter(burst_ah):
+    from battery_feature_lab.analysis.characterization import analyze_directional_energy
+
+    frame = _sparse(burst_ah)
+    _, burst, steady = _segments(frame)
+    assert _value(burst, "step_clock_trapezoid_capacity") == pytest.approx(960 / 3600)
+    assert _value(burst, "reported_capacity_since_previous") == pytest.approx(960 / 3600 + burst_ah)
+    assert ("integral_differs_from_tester_counter" in burst["quality"]["flags"]) == bool(burst_ah)
+    assert _value(burst, "integral_minus_counter_fraction") == pytest.approx(-burst_ah / (960 / 3600 + burst_ah))
+    assert "integral_differs_from_tester_counter" not in steady["quality"]["flags"]
+    energy = analyze_directional_energy(frame, config=AnalysisConfig(), cell_id="c", cycle_id=None)
+    assert _value(energy, "tester_discharge_throughput") == pytest.approx(1480 / 3600 + burst_ah)
+    assert ("discharge_throughput_differs_from_tester_counter" in energy["quality"]["flags"]) == bool(burst_ah)
+
+
+def test_tester_totals_restart_at_a_step_reset_but_not_inside_a_step():
+    from battery_feature_lab.analysis.characterization import _tester_total
+
+    reset = pl.DataFrame({"step_index": [1, 1, 2, 2], "discharge_capacity_ah": [0.1, 0.3, 0.05, 0.2]})
+    total, reason = _tester_total(reset, "discharge_capacity_ah")
+    assert (total, reason) == (pytest.approx(0.5), None)
+    inside = reset.with_columns(pl.Series("step_index", [1, 1, 1, 1]))
+    assert _tester_total(inside, "discharge_capacity_ah") == (None, "counter_decreases_within_step")
+
+
+def test_unaligned_active_baseline_uses_logged_comparison():
+    # The preceding step continued at 4 A for five seconds after its last reading.
+    frame = _sparse(0).with_columns(pl.Series("step_time_s", [0., 10., 60., 120., 180., 240., 5., 65., 125.]))
+    phase = _segments(frame)[-1]
+    timing = phase["attributes"]["timing"]
+    assert not timing["counter_baseline_aligned"]
+    assert timing["counter_span"] == "logged"
+    assert _value(phase, "integral_minus_counter_fraction") == pytest.approx(0)
+
+
+def test_missing_first_counter_uses_only_paired_samples():
+    counter = pl.when(pl.col("_source_row") != 2).then(pl.col("discharge_capacity_ah"))
+    frame = _sparse(0).with_columns(counter.alias("discharge_capacity_ah"))
+    phase = _segments(frame)[1]
+    assert _value(phase, "integral_minus_counter_fraction") == pytest.approx(0)
+    assert "integral_differs_from_tester_counter" not in phase["quality"]["flags"]
+
+
+def test_counter_resets_require_known_boundaries_and_a_real_decrease():
+    from battery_feature_lab.analysis.characterization import _tester_total
+
+    missing = pl.DataFrame({"step_index": [1, None, 1], "counter": [1., 0.2, 0.4]})
+    assert _tester_total(missing, "counter") == (None, "counter_decreases_within_step")
+    jitter = pl.DataFrame({"step_index": [1, 2, 2], "counter": [1., 1 - 1e-12, 1.2]})
+    assert _tester_total(jitter, "counter")[0] == pytest.approx(1.2)
+
+
+def test_recorded_values_keep_their_written_precision():
+    from battery_feature_lab.timing import (
+        recorded_difference,
+        recorded_interval_median,
+        recorded_median,
+    )
+
+    assert repr(recorded_difference(36156.126, 10.0012)) == "36146.1248"
+    assert repr(recorded_difference(2.045, 2.020049)) == "0.024951"
+    assert repr(recorded_median([1.500095, 1.500093, 1.500094, 1.500096])) == "1.5000945"
+    assert repr(recorded_median([1.500093, 1.500095])) == "1.500094"
+    assert repr(recorded_interval_median([300.0003, 600.0005, 600.0005, 900.0008])) == "300.00025"
+
+
+def test_step_heads_counter_changes_and_levels_carry_no_binary_noise():
+    from battery_feature_lab.identification import identify
+
+    frame = pl.DataFrame({
+        "test_time_s": [0.0, 36146.1248 - 26146.1248, 36156.126, 36166.1271, 36176.1282, 36186.1293],
+        "step_time_s": [0.0, 10000.0, 10.0012, 20.0023, 30.0034, 40.0045],
+        "step_index": [1, 1, 2, 2, 2, 2],
+        "current_a": [0.0, 0.0, -1.500093, -1.500095, -1.500093, -1.500095],
+        "voltage_v": [4.1, 4.1, 4.0, 3.99, 3.98, 3.97],
+        "discharge_capacity_ah": [0.0, 0.0, 2.020049, 2.024216, 2.028383, 2.045],
+    }).with_row_index("_source_row")
+    step = _segments(frame)[1]
+    assert repr(step["attributes"]["timing"]["head_s"]) == "10.0012"
+    assert repr(step["source_intervals"][0]["support_start_time_s"]) == "36146.1248"
+    assert repr(_value(step, "reported_capacity_change")) == "0.024951"
+    assert repr(_value(step, "absolute_current_median")) == "1.500094"
+    segment = identify(frame).segments[1].as_json()
+    assert repr(segment["current_A"]) == "-1.500094"
+    assert (segment["start_s"], segment["first_record_s"], segment["last_record_s"]) == (36146.1248, 36156.126, 36186.1293)
+    assert segment["start_basis"] == "step clock"
+    assert identify(frame).segments[0].as_json()["start_basis"] == "first record"

@@ -2,6 +2,15 @@
 
 ## 0.14.3.dev0 — Unreleased
 
+- Preserve recorded precision and report positive sampling intervals, ties and
+  the last interval separately. Identify the source records of isolated long intervals.
+- Take medians and differences of recorded values in decimal. Step origins, heads,
+  tails, sample spans, counter changes and drafted current and voltage levels keep the
+  precision written in the export, without binary noise (1.500094, not 1.5000939999999998).
+- Catalogue segments add `first_record_s`, `last_record_s` and `start_basis`. A step-clock
+  start can precede the first record; `duration_s` is exact.
+- Evaluate constant-current and constant-voltage filters independently. A failed
+  filter reports a null count and an error. A successful empty filter reports zero.
 - Use validated tester step clocks for interval boundaries. Numbered steps split on a
   cycle change, preserving repeated drive profiles in the same recording.
 - Integrate same-direction samples within verified steps by trapezoids. Keep the
@@ -10,6 +19,15 @@
 - Keep repeated pulse groups distinct and expose the pulse start record and
   rise time even when the 0.1 s DC resistance is unavailable.
 - Clear obsolete conversion reports when an output directory is reused.
+- Keep a numbered tester step whose current is dynamic, by the rule `identify()` uses, as one
+  `dynamic` phase per tester run. A drive cycle is no longer cut at every change of direction
+  or stop. Window summaries count it as active time and report `dynamic_fraction`.
+- Compare charge and discharge integrals with paired tester readings
+  (`integral_minus_counter_fraction`). Flag `integral_differs_from_tester_counter` beyond 5 %
+  and `counter_agreement_floor_ah` (1 mAh). Include the unlogged start for a validated
+  step origin with an aligned baseline or zero-current handover. Record the comparison span.
+- Report tester counter totals in directional summaries, restarting where a step or cycle
+  resets the counter, and flag a direction whose integral disagrees with them.
 
 ## 0.14.2 — 2026-12-16
 
