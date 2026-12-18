@@ -155,12 +155,16 @@ BFL does not require every dataset to contain every battery channel.
 | Available measurements | Analysis that can be added |
 |---|---|
 | time + current | phase, current-shape mode, duration-weighted current exposure, Ah throughput, current-squared exposure |
-| + voltage | power and energy, current-step response, paired capacity profiles, per-segment capacity–voltage curves with a stated error bound, eligible pulse/ICA/DVA and cycle analyses |
+| + voltage | power and energy, current-step response, paired capacity profiles, per-segment capacity–voltage curves with a stated error bound, eligible pulse and cycle analyses |
 | + temperature | thermal envelope, rest temperature response, temperature comparability gates |
 | + wall clock | wall-clock time that the test clock did not count inside each rest (for example, a suspended test) |
 | + source accumulators | per-segment reconciliation of the integrated current and power with the cycler's own capacity and energy counters |
 | + trustworthy cycle identity | structurally gated cycle summaries and comparable-capacity evolution |
 | + nominal/reference capacity | C-rate and grounded SOC-dependent provider paths where other gates also pass |
+
+Incremental capacity (ICA) and differential voltage (DVA) are off by default.
+Request either or both with `run_ica=True` and `run_dva=True` in Python or `--ica` and
+`--dva` on the CLI. See [eligibility and limitations](docs/api.md#optional-ica-and-dva).
 
 Missing optional channels produce explicit `not_computable` metrics and `not_invoked` provider calls.
 BFL never creates a voltage channel, assumes a sampling rate, or promotes a filename token into cell

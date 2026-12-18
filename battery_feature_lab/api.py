@@ -21,6 +21,8 @@ def analyze(
     cell_id: str | None = None,
     nominal_capacity_ah: float | None = None,
     representative_cycle: int | None = None,
+    run_ica: bool = False,
+    run_dva: bool = False,
     declared_protocol_name: str | None = None,
     formation_cycles_to_exclude: int = 1,
     reference_window_size: int = 4,
@@ -34,6 +36,9 @@ def analyze(
     programme_settings: IdentificationSettings | None = None,
 ) -> AnalysisResult:
     """Analyze a supported cycler file and write the machine-readable BFL contract.
+
+    Request incremental capacity with `run_ica=True` and differential voltage with
+    `run_dva=True`. Both are off by default and retain their eligibility checks.
 
     Supply programme_settings=IdentificationSettings() to return the programme
     view in memory as result.programme. This uses the time-ordered analysis
@@ -51,6 +56,8 @@ def analyze(
         cell_id=cell_id,
         nominal_capacity_ah=nominal_capacity_ah,
         representative_cycle=representative_cycle,
+        run_ica=run_ica,
+        run_dva=run_dva,
         declared_protocol_name=declared_protocol_name,
         formation_cycles_to_exclude=formation_cycles_to_exclude,
         reference_window_size=reference_window_size,

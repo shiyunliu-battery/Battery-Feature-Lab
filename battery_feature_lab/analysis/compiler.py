@@ -268,13 +268,10 @@ def _compile_into(
         provider_calls=provider_calls,
     )
 
-    # Cycle-specific pulse/ICA/DVA analysis needs phases aligned to the selected
-    # cycle. Reuse the whole-window phases only when no representative cycle is
-    # available; otherwise derive a separate phase view without emitting a
-    # second set of operation records.
-    if representative_cycle is None:
-        cycle_phases = short_window_phases
-    else:
+    # Only ICA and DVA need a second set of phases aligned to the selected cycle.
+    derivatives = config.requested_derivatives
+    cycle_phases = []
+    if derivatives and representative_cycle is not None:
         _, cycle_phases = analyze_operation(
             frame,
             pyprobe_frame,
@@ -332,22 +329,23 @@ def _compile_into(
                 cycle_id=short_window_cycle,
             )
         )
-        records.extend(
-            analyze_ica_dva(
-                frame,
-                pyprobe_frame,
-                cycle_phases,
-                cycle_summaries,
-                config=config,
-                cell_id=cell_id,
-                cycle_id=representative_cycle,
-                provider_calls=provider_calls,
+        if derivatives:
+            records.extend(
+                analyze_ica_dva(
+                    frame,
+                    pyprobe_frame,
+                    cycle_phases,
+                    cycle_summaries,
+                    config=config,
+                    cell_id=cell_id,
+                    cycle_id=representative_cycle,
+                    provider_calls=provider_calls,
+                )
             )
-        )
     else:
         reason = "missing_required_channel:voltage_v"
         full_interval = _frame_interval(frame)
-        for record_type, provider, method in (
+        missing_records = [
             ("response.rest_and_thermal", "PyProBE+BFL", "rest_filter_with_descriptors"),
             ("response.relaxation_signature", "BFL", "fixed_time_relaxation_summary_v1"),
             (
@@ -365,9 +363,15 @@ def _compile_into(
                 "BFL",
                 "trapezoid_capacity_voltage_polyline_v1",
             ),
-            ("response.ica_curve", "PyProBE", "differentiation.differentiate_lean"),
-            ("response.dva_curve", "PyProBE", "differentiation.differentiate_lean"),
-        ):
+        ]
+        methods = ["rest"]
+        if derivatives:
+            methods.append("differentiation.differentiate_lean")
+            missing_records.extend(
+                (f"response.{kind}_curve", "PyProBE", "differentiation.differentiate_lean")
+                for kind in derivatives
+            )
+        for record_type, provider, method in missing_records:
             records.append(
                 _missing_channel_record(
                     record_type,
@@ -378,7 +382,7 @@ def _compile_into(
                     method=method,
                 )
             )
-        for method in ("rest", "differentiation.differentiate_lean"):
+        for method in methods:
             provider_calls.append(
                 {
                     "provider": "PyProBE",

@@ -25,6 +25,7 @@ from battery_feature_lab.analysis.schema import (
     metric,
 )
 from battery_feature_lab.analysis.writer import canonical_sha256, validate_payload
+from battery_feature_lab.cli import main
 
 
 def _assert_portable_json(value) -> None:
@@ -41,6 +42,44 @@ def _assert_portable_json(value) -> None:
         assert not PurePosixPath(value).is_absolute(), value
 
 
+def test_default_skips_derivatives_on_an_eligible_cycle(vendor_csv, tmp_path, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("derivative analysis was not requested")
+
+    monkeypatch.setattr(compiler, "analyze_ica_dva", unexpected)
+    run = bfl.analyze(vendor_csv, tmp_path / "out", nominal_capacity_ah=1.0)
+    evidence = json.loads(run.analysis_evidence_path.read_text())
+    config = evidence["configuration"]
+    assert config["selected_representative_cycle"] is not None
+    assert config["run_ica"] is config["run_dva"] is False
+    names = {r["record_type"] for r in run.records}
+    assert "response.capacity_voltage_curve" in names
+    assert names.isdisjoint({"response.ica_curve", "response.dva_curve"})
+    calls = json.loads(run.analysis_validation_path.read_text())["provider_calls"]
+    assert all(c["method"] != "differentiation.differentiate_lean" for c in calls)
+
+
+@pytest.mark.parametrize("kind", ["ica", "dva"])
+def test_cli_requests_only_one_derivative(kind, vendor_csv, tmp_path):
+    out = tmp_path / "out"
+    args = ["analyze", str(vendor_csv), "--output-dir", str(out), "--nominal-capacity-ah", "1"]
+    assert main([*args, f"--{kind}"]) == 0
+    evidence = json.loads((out / "analysis_evidence.json").read_text())
+    curves = {r["record_type"] for r in evidence["records"]} & {
+        "response.ica_curve", "response.dva_curve"
+    }
+    assert curves == {f"response.{kind}_curve"}
+    calls = json.loads((out / "analysis_validation.json").read_text())["provider_calls"]
+    invoked = {c["kind"] for c in calls if c["method"] == "differentiation.differentiate_lean"}
+    assert invoked == {kind}
+
+
+@pytest.mark.parametrize("kind", ["ica", "dva"])
+def test_text_cannot_enable_a_derivative(kind):
+    with pytest.raises(TypeError, match=f"run_{kind} must be a boolean"):
+        AnalysisConfig(**{f"run_{kind}": "false"})
+
+
 def test_lean_empty_bins_are_omitted_from_curves(
     vendor_csv: Path, tmp_path: Path, monkeypatch
 ) -> None:
@@ -52,7 +91,9 @@ def test_lean_empty_bins_are_omitted_from_curves(
         )
 
     monkeypatch.setattr(response.differentiation, "differentiate_lean", sparse_lean)
-    result = bfl.analyze(vendor_csv, tmp_path / "out", nominal_capacity_ah=1.0)
+    result = bfl.analyze(
+        vendor_csv, tmp_path / "out", nominal_capacity_ah=1.0, run_ica=True, run_dva=True
+    )
     evidence = json.loads(result.analysis_evidence_path.read_text(encoding="utf-8"))
     curves = [
         record for record in evidence["records"]
@@ -83,7 +124,9 @@ def test_analyze_writes_index_metadata_evidence_and_calls_pyprobe(
 
     monkeypatch.setattr(response.cycling, "summary", cycling_spy)
     monkeypatch.setattr(response.differentiation, "differentiate_lean", differentiation_spy)
-    result = bfl.analyze(vendor_csv, tmp_path / "out", nominal_capacity_ah=1.0)
+    result = bfl.analyze(
+        vendor_csv, tmp_path / "out", nominal_capacity_ah=1.0, run_ica=True, run_dva=True
+    )
 
     assert [path.name for path in result.files] == [
         "normalized_data.bdf.parquet",
@@ -349,6 +392,12 @@ def test_time_current_partial_handoff_keeps_current_analysis_and_skips_pyprobe(
     ]
     assert dependent
     assert all(record["applicability"]["status"] == "not_computable" for record in dependent)
+    derivatives = {"response.ica_curve", "response.dva_curve"}
+    assert derivatives.isdisjoint(r["record_type"] for r in dependent)
+    requested = bfl.analyze(source, tmp_path / "ica", run_ica=True)
+    curves = [r for r in requested.records if r["record_type"] in derivatives]
+    assert [r["record_type"] for r in curves] == ["response.ica_curve"]
+    assert curves[0]["applicability"]["reasons"] == ["missing_required_channel:voltage_v"]
 
 
 def test_adding_voltage_enriches_results_without_changing_current_metrics(tmp_path: Path) -> None:
