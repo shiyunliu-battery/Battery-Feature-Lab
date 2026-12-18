@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 - 2026-12-18
 
 - ICA and DVA are now opt-in for time-series analysis. Use `run_ica=True` or
   `run_dva=True` in Python, or `--ica` or `--dva` with `bfl analyze`. Both options
   can be combined. Unrequested curves are omitted from the evidence and summary.
+- Enabling ICA can still cause excessive memory use in PyProBE on some recordings (see #52).
 
 ## 0.14.3 - 2026-12-17
 
