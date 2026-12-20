@@ -21,18 +21,60 @@ def _samples(seg: dict) -> int | None:
 
 
 TRANSITION_MAX_S = 1.0  # a step of one or two samples lasting less than this is the instrument passing between steps
+HANDOVER_FRACTION = 0.05  # ... at a current between its neighbours' currents, within this fraction of the larger
 
 
-def _transition(occurrences: list[dict]) -> bool:
+def _neighbours(segments: list[dict]) -> dict[int, tuple[dict | None, dict | None]]:
+    """Each segment's neighbours in the file, by identity."""
+    return {
+        id(seg): (segments[i - 1] if i else None, segments[i + 1] if i + 1 < len(segments) else None)
+        for i, seg in enumerate(segments)
+    }
+
+
+def _at(seg: dict | None, end: str) -> float | None:
+    """A neighbour's current where it meets the brief step: a CV step's end current where it ends, else its
+    current; a rest is zero; a dynamic or unknown segment gives none."""
+    if seg is None or seg.get("mode") in ("dynamic", "unknown"):
+        return None
+    if end == "last" and seg.get("end_current_A") is not None:
+        return seg["end_current_A"]
+    if seg.get("current_A") is not None:
+        return seg["current_A"]
+    return 0.0 if seg.get("mode") == "rest" else None
+
+
+def _handover(seg: dict, before: dict | None, after: dict | None, tolerance: float) -> bool:
+    """Is a brief step's current part of the hand-over between its neighbours: between the current the step before
+    ended at and the current of the step after (an Arbin sample at -3 mA before a C/5 discharge, the tail of a CV
+    taper logged under a step of its own), within HANDOVER_FRACTION of the larger? A current outside that span
+    (-200 A between two rests, Battery-Context #143) is a step of its own."""
+    level = seg.get("current_A")
+    ends = [c for c in (_at(before, "last"), _at(after, "first")) if c is not None]
+    if level is None or not ends:
+        return False  # insufficient evidence to fold this step into its neighbour
+    largest = max(abs(c) for c in ends)
+    if abs(level) <= HANDOVER_FRACTION * largest or not level:
+        return True  # at or near zero beside its neighbours: the instrument between steps
+    margin = max(tolerance, HANDOVER_FRACTION) * largest
+    return min(ends) - margin <= level <= max(ends) + margin
+
+
+def _transition(
+    occurrences: list[dict], around: dict | None = None, tolerance: float = 0.02
+) -> bool:
     """A step of one or two samples lasting under TRANSITION_MAX_S in every occurrence, by the source's step clock
     where identify read one (an Arbin step of one sample at 0.12 s into it), else by the span to the next step's
     first sample: the instrument passing between steps, not a rest or a current step (BFL may still measure a few
-    milliamperes in it, and would call a rest a discharge)."""
+    milliamperes in it, and would call a rest a discharge). With the file's segments (``around``, from _neighbours)
+    the step's current must also belong to the hand-over (_handover): duration and sample count alone do not
+    tell a hand-over from a short step that reached a current of its own."""
     # and the next step begins within two such spans: a long rest logged once, at its start, is not a transition
     return all(
         (_samples(o) or 3) <= 2
         and (_elapsed(o) or TRANSITION_MAX_S) < TRANSITION_MAX_S
         and (o.get("duration_s") or 0) < 2 * TRANSITION_MAX_S
+        and (around is None or _handover(o, *around.get(id(o), (None, None)), tolerance))
         for o in occurrences
     )
 
@@ -116,7 +158,9 @@ class ProgrammeStep:
     soc_adjustment: bool = False
 
 
-def _pulse_context(segments: list[dict], repeats: dict) -> tuple[dict, set[tuple[int, int]]]:
+def _pulse_context(
+    segments: list[dict], repeats: dict, around: dict | None = None
+) -> tuple[dict, set[tuple[int, int]]]:
     """Look for rest-bounded pulses and the longer discharge after opposite pulse pairs."""
     timers = {}
     for number, group in repeats.items():
@@ -148,7 +192,7 @@ def _pulse_context(segments: list[dict], repeats: dict) -> tuple[dict, set[tuple
         mode, number = seg.get("mode"), seg.get("step")
         counts[number] += 1
         key = number, counts[number]
-        if mode == "rest" or _transition([seg]):
+        if mode == "rest" or _transition([seg], around):
             continue
         timer = timers[number][counts[number] - 1] if number in timers else None
         if (
@@ -230,6 +274,7 @@ def identify_steps(
     numbered = any(seg.get("step") is not None for seg in segments)
     if not numbered:
         segments = _phases(segments)
+    around = _neighbours(segments)
     occurrences: OrderedDict[int, list[dict]] = OrderedDict()
     charged = False
     before_charge = set()
@@ -245,11 +290,11 @@ def identify_steps(
             occurrences.setdefault(number, []).append(seg)
             if not charged and seg.get("mode") == "discharge":
                 before_charge.add((number, len(occurrences[number])))
-            if seg.get("mode") == "charge" and not _transition([seg]):
+            if seg.get("mode") == "charge" and not _transition([seg], around, current_tolerance_rel):
                 charged = True
-    pulses, changes = _pulse_context(segments, occurrences)
+    pulses, changes = _pulse_context(segments, occurrences, around)
     for number, found in occurrences.items():
-        transition = found[-1] is not segments[-1] and _transition(found)
+        transition = found[-1] is not segments[-1] and _transition(found, around, current_tolerance_rel)
         variants = []
         for group, pulse, adjustment, uncharged in _groups(
             found, pulses, changes, before_charge, current_tolerance_rel

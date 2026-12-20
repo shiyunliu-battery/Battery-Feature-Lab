@@ -20,8 +20,11 @@ def _full(
 ) -> bool:
     if seg.mode not in ("charge", "discharge") or seg.control == "CV":
         return False
-    if nominal:
-        return seg.charge_Ah is not None and abs(seg.charge_Ah) >= fraction * nominal
+    if nominal and seg.charge_Ah is not None and abs(seg.charge_Ah) >= fraction * nominal:
+        return True  # a charge left partly unintegrated can only be larger
+    if nominal and seg.charge_Ah is not None and not seg.uncovered_s:
+        return False  # complete, and smaller than the threshold
+    # no nominal capacity, or a charge with time left out: it cannot show a discharge was small; the window decides
     low, high = window
     span = high - low
     return span > 0 and (seg.v_max - seg.v_min) >= fraction * span

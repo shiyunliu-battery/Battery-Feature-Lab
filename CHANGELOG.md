@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keep brief current steps distinct from handovers. Use the local recording interval for sufficiently sampled steps and preserve unknown integrals across gaps.
+
 ## 0.15.0 - 2026-12-18
 
 - ICA and DVA are now opt-in for time-series analysis. Use `run_ica=True` or

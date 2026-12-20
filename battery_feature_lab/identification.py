@@ -255,10 +255,24 @@ def label_column(frame) -> str | None:
     )
 
 
-def _integral(y: np.ndarray, t: np.ndarray, limit: float | None) -> tuple[float, float]:
+_CADENCE_MIN_INTERVALS = 10
+
+
+def _gap_limit(t: np.ndarray, sampling: float | None, s: IdentificationSettings) -> float | None:
+    """Use the local cadence when supported. A faster step can also hide a gap
+    if judged at the slower file cadence. Short steps retain the file estimate."""
+    dt = np.diff(t)
+    interval = sampling
+    if np.count_nonzero(np.isfinite(dt) & (dt > 0)) >= _CADENCE_MIN_INTERVALS:
+        interval = recorded_interval_median(t)
+    return s.gap_factor * interval if interval else None
+
+
+def _integral(y: np.ndarray, t: np.ndarray, limit: float | None) -> tuple[float | None, float]:
     """Trapezoid integral of y over t from consecutive pairs that are both finite and a forward step of at
     most ``limit`` seconds; and the time of the pairs left out (gaps, missing values, resets). Nothing is
-    bridged or filled in."""
+    bridged or filled in. When time passed and no pair could be integrated the integral is unknown (None), not
+    zero; one sample, or samples that share one time, are a covered zero."""
     if y.size < 2:
         return 0.0, 0.0
     d = np.diff(t)
@@ -268,9 +282,10 @@ def _integral(y: np.ndarray, t: np.ndarray, limit: float | None) -> tuple[float,
         if limit is not None:
             ok &= d <= limit
         forward = np.isfinite(d) & (d > 0)
-    return float(np.add.reduce(np.where(ok, terms, 0.0))), float(
-        np.add.reduce(np.where(forward & ~ok, d, 0.0))
-    )
+    left_out = float(np.add.reduce(np.where(forward & ~ok, d, 0.0)))
+    if left_out and not ok.any():
+        return None, left_out
+    return float(np.add.reduce(np.where(ok, terms, 0.0))), left_out
 
 
 def _cuts_by_current(
@@ -499,7 +514,6 @@ def identify(
         basis["dynamic_blocks_joined"] = joined
 
     sampling = recorded_interval_median(time)  # the median positive interval, as written in the export
-    gap = s.gap_factor * sampling if sampling else None
 
     member_arrays = {
         group: {name: _column(frame, column) for name, column in mapping.items()}
@@ -535,8 +549,9 @@ def identify(
         if b0 == n and clocks.get(a0) is None:
             # Preserve the programme-token convention for recordings without a step clock.
             duration = recorded_difference(duration, -(sampling or 0.0))  # exact sum, as written
-        charge, uncovered = _integral(I, t, gap)
-        energy, energy_uncovered = _integral(I * V, t, gap)
+        limit = _gap_limit(t, sampling, s)
+        charge, uncovered = _integral(I, t, limit)
+        energy, energy_uncovered = _integral(I * V, t, limit)
         power_pairs = int(np.count_nonzero(np.isfinite(I * V))) if I.size else 0
         finite_v = V[np.isfinite(V)]
         seg = Segment(
@@ -551,8 +566,8 @@ def identify(
             if setpoint is None
             else (sign * setpoint if mode != "dynamic" else setpoint),
             # no current and voltage measured together: the energy is unknown, not zero
-            charge_Ah=charge / 3600.0 if Ik.size else None,
-            energy_Wh=energy / 3600.0 if power_pairs >= 2 else None,
+            charge_Ah=charge / 3600.0 if Ik.size and charge is not None else None,
+            energy_Wh=energy / 3600.0 if power_pairs >= 2 and energy is not None else None,
             missing_current_rows=int(I.size - Ik.size) or None,
             uncovered_s=uncovered or None,
             energy_uncovered_s=(

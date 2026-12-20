@@ -236,3 +236,115 @@ def test_different_timers_at_one_current_are_separate():
         ((1, 3), ("time", 5)),
         ((2, 4), ("time", 15)),
     ]
+
+
+def _sparse(step_currents, step_times):
+    """Rests logged every 5 s around one step logged at the given times (Battery-Context #144: an Arbin
+    schedule logs a C/24 discharge every 90 s in a file logged every 5 s elsewhere)."""
+    before = np.arange(0.0, 1500.0, 5.0)
+    start = before[-1] + 5.0
+    during = start + np.asarray(step_times, dtype=float)
+    after = during[-1] + 5.0 + np.arange(0.0, 1500.0, 5.0)
+    n0, n1, n2 = before.size, during.size, after.size
+    return pl.DataFrame({
+        "test_time_s": np.concatenate([before, during, after]),
+        "current_a": [0.0] * n0 + list(step_currents) + [0.0] * n2,
+        "voltage_v": [3.6] * (n0 + n1 + n2),
+        "step_index": [1] * n0 + [2] * n1 + [3] * n2,
+    })
+
+
+def test_a_sparsely_logged_step_is_integrated_at_its_own_logging_interval():
+    times = np.arange(0.0, 100 * 90.0, 90.0)  # 100 samples, 90 s apart, in a file whose median interval is 5 s
+    step = bfl.identify(_sparse([-0.124] * 100, times)).segments[1]
+    assert step.mode == "discharge" and step.uncovered_s is None
+    assert step.charge_Ah == pytest.approx(-0.124 * 99 * 90 / 3600)
+    # a real outage inside it is still a gap: never bridged because the step is sparse
+    outage = np.concatenate([times[:50], times[50:] + 3600.0])
+    step = bfl.identify(_sparse([-0.124] * 100, outage)).segments[1]
+    assert step.uncovered_s == pytest.approx(3690.0)
+    assert step.charge_Ah == pytest.approx(-0.124 * 98 * 90 / 3600)
+    # a sparsely logged rest is a covered zero, not a gap
+    rest = bfl.identify(_sparse([0.0] * 100, times)).segments
+    assert all(s.uncovered_s is None for s in rest)
+
+
+def test_a_fast_step_in_a_slower_file_still_reports_an_outage():
+    times = np.arange(100) / 10
+    times[50:] += 20
+    step = bfl.identify(_sparse([-1.0] * 100, times)).segments[1]
+    assert step.uncovered_s == pytest.approx(20.1)
+    assert step.charge_Ah == pytest.approx(-9.8 / 3600)
+
+
+def test_too_few_intervals_never_set_their_own_logging_interval():
+    """A step of three samples, 1000 s apart: two intervals cannot show a cadence, so they stay gaps, and a step
+    with nothing integrated has an unknown charge, not a measured zero."""
+    step = bfl.identify(_sparse([-0.124] * 3, [0.0, 1000.0, 2000.0])).segments[1]
+    assert step.charge_Ah is None and step.energy_Wh is None and step.uncovered_s == 2000.0
+    # one sample, and samples that share one time stamp, are still a covered zero
+    one = bfl.identify(_sparse([-0.124], [0.0])).segments[1]
+    assert one.charge_Ah == 0.0 and one.uncovered_s is None
+    same = bfl.identify(_sparse([-0.124] * 3, [0.0, 0.0, 0.0])).segments[1]
+    assert same.charge_Ah == 0.0 and same.uncovered_s is None
+
+
+def test_an_incomplete_integral_cannot_prove_a_small_discharge():
+    """The full-discharge test compares the charge with the nominal capacity only when the charge is complete or
+    already large enough; else the voltage window decides, as it does without a nominal capacity."""
+    from dataclasses import replace
+
+    from battery_feature_lab.detection import _full
+
+    seg = bfl.identify(frame([-1.0] * 10, voltage_v=list(np.linspace(4.2, 2.5, 10)), step_index=[1] * 10)).segments[0]
+    window = (2.5, 4.2)
+    assert not _full(replace(seg, charge_Ah=-0.1, uncovered_s=None), window, 3.0, 0.7)  # complete and small
+    assert _full(replace(seg, charge_Ah=-0.1, uncovered_s=97180.4), window, 3.0, 0.7)  # incomplete: the window decides
+    assert _full(replace(seg, charge_Ah=None, uncovered_s=97180.4), window, 3.0, 0.7)
+    assert not _full(replace(seg, charge_Ah=-0.1, uncovered_s=97180.4, v_min=3.9), window, 3.0, 0.7)
+    assert _full(replace(seg, charge_Ah=-2.5, uncovered_s=60.0), window, 3.0, 0.7)  # large enough even with a gap
+
+
+def _brief(step, current, samples, elapsed, mode=None):
+    return {"step": step, "mode": mode or ("rest" if current == 0 else "discharge" if current < 0 else "charge"),
+            "control": "rest" if current == 0 else "CC", "current_A": current, "rows": [0, samples - 1],
+            "step_time_s": elapsed, "duration_s": elapsed, "v_end": 3.6}
+
+
+def test_a_short_step_whose_current_stands_apart_from_its_neighbours_is_not_a_transition():
+    """CVUT 0001 (Battery-Context #143): two samples at -199.9752 A, 0.1 s into step 2, between two rests. The step
+    reached a current of its own, so it is a discharge, not the instrument passing to the next step."""
+    rows = [_brief(1, 0.0, 31, 30.0), _brief(2, -199.9752, 2, 0.1), _brief(5, 0.0, 300, 30.0)]
+    steps = {s.number: s for s in bfl.identify_steps(rows)}
+    assert steps[2].kind != "transition" and steps[2].segment["current_A"] == -199.9752
+    assert steps[2].kind == "partial_discharge" and steps[2].initial_discharge  # no charge before it: from the state it was in
+    # With no usable neighbouring current, duration alone cannot justify merging.
+    unknown = [_brief(1, 0, 31, 30, "unknown"), rows[1], _brief(5, 0, 300, 30, "dynamic")]
+    assert next(s for s in bfl.identify_steps(unknown) if s.number == 2).kind != "transition"
+    # one sample is still a discharge of its own
+    rows[1] = _brief(2, -199.9752, 1, 0.1)
+    assert {s.number: s for s in bfl.identify_steps(rows)}[2].kind != "transition"
+
+
+def test_a_short_step_near_zero_or_at_the_next_steps_current_is_still_a_transition():
+    """The Arbin hand-over: one sample 0.12 s into a step of its own at -3 mA before a 0.5 A discharge; and a
+    first sample of the next step's current logged under a step number of its own."""
+    near_zero = [_brief(1, 0.0, 180, 1800.0), _brief(2, -0.003, 1, 0.12), _brief(3, -0.5, 300, 3600.0),
+                 _brief(4, 0.0, 60, 3600.0)]
+    assert {s.number: s for s in bfl.identify_steps(near_zero)}[2].kind == "transition"
+    leading = [_brief(1, 0.0, 180, 1800.0), _brief(2, -0.5, 1, 0.2), _brief(3, -0.5, 300, 3600.0),
+               _brief(4, 0.0, 60, 3600.0)]
+    assert {s.number: s for s in bfl.identify_steps(leading)}[2].kind == "transition"
+    # HG2 RPT0: a CV charge tapers to its 0.05 A cut-off; one sample 1.3 ms into step 3 at 0.046 A, then a rest
+    cv = {**_brief(2, 0.0, 71, 350.8, mode="charge"), "control": "CV", "current_A": None, "end_current_A": 0.0499809}
+    tail = [_brief(1, 0.0, 240, 7200.0), cv, _brief(3, 0.04616547, 1, 0.0013), _brief(4, 0.0, 61, 1800.0)]
+    assert {s.number: s for s in bfl.identify_steps(tail)}[3].kind == "transition"
+
+
+def test_a_zero_current_sample_is_a_hand_over_whatever_its_neighbours():
+    """A one-sample step at 0 A before a discharge, first in the file (no step before it to compare), or between two
+    discharges, is the instrument passing between steps, as Battery Context's draft expects."""
+    first = [_brief(12, 0.0, 1, 0.17), _brief(14, -2.5, 6, 5.0), _brief(15, 0.0, 1, 0.0)]
+    assert {s.number: s for s in bfl.identify_steps(first)}[12].kind == "transition"
+    between = [_brief(1, -2.5, 6, 5.0), _brief(2, 0.0, 1, 0.2), _brief(3, -2.5, 6, 5.0), _brief(4, 0.0, 60, 600.0)]
+    assert {s.number: s for s in bfl.identify_steps(between)}[2].kind == "transition"
