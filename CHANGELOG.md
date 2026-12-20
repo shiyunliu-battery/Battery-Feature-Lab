@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.1 - 2026-12-20
 
 - Keep brief current steps distinct from handovers. Use the local recording interval for sufficiently sampled steps and preserve unknown integrals across gaps.
 
