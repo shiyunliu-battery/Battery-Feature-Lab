@@ -122,6 +122,19 @@ def _conditions(group: pl.DataFrame, declared: dict[str, Any]) -> dict[str, Any]
             if column
             else []
         )
+        # An instrument can log a temperature at every point. The readings are recorded, never judged.
+        readings = {}
+        if name == "temperature_deg_c" and len(values) > 1:
+            measured = [x for x in map(_number, group[column]) if math.isfinite(x)]
+            if measured:
+                values = [float(np.median(measured))]
+                readings = {
+                    "median": values[0],
+                    "minimum": min(measured),
+                    "maximum": max(measured),
+                    "points": len(measured),
+                    "source": column,
+                }
         if len(values) > 1:
             raise ValueError(f"Condition {name} varies within a spectrum; split the measurements")
         source_value = values[0] if values else None
@@ -129,6 +142,7 @@ def _conditions(group: pl.DataFrame, declared: dict[str, Any]) -> dict[str, Any]
         if (
             name in declared
             and source_value is not None
+            and not readings
             and str(value) != str(source_value)
             and (unit is None or _number(value) != _number(source_value))
         ):
@@ -156,7 +170,12 @@ def _conditions(group: pl.DataFrame, declared: dict[str, Any]) -> dict[str, Any]
             else "reported"
             if value is not None
             else "not_reported",
-            "source": "metadata" if name in declared else column,
+            "source": "metadata"
+            if name in declared
+            else f"median of {column}"
+            if readings
+            else column,
+            **({"readings": readings} if readings else {}),
         }
     return result
 

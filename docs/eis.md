@@ -92,7 +92,9 @@ Recorded `Spectrum_ID`, `Measurement_ID` or `Sweep_ID` is used together with
 `Cell_ID` where available. Otherwise, supply grouping columns or explicitly
 declare a single spectrum. A single-spectrum declaration cannot override
 multiple recorded sweeps. Incomplete grouping keys and varying per-spectrum
-condition fields fail rather than silently combining measurements.
+condition fields fail rather than silently combining measurements. Temperature is the
+exception: an instrument can log it at every point, so its readings are recorded and never
+refuse a spectrum.
 
 Column mappings declare frequency in Hz and impedance in Ohm. Known
 non-canonical unit headers are refused. Magnitude/phase data require a degree
@@ -127,7 +129,9 @@ exported to a supported table with explicit quantities and units.
 
 Declared and source-column values must agree where both are present. Missing
 conditions remain `not_reported`. Source condition columns represent constant
-per-sweep metadata. `SOC_fraction` is a fraction, not a percentage. Voltage and
+per-sweep metadata, except a temperature logged at every point. Its condition then has
+`readings` with the median, minimum, maximum and number of points; the median is the value
+unless a temperature is declared. `SOC_fraction` is a fraction, not a percentage. Voltage and
 current perturbation amplitudes remain distinct quantities. Metadata files
 are identified by portable filename and SHA-256; inline declarations are
 retained in the run configuration. Spectrum IDs must be unambiguous across
