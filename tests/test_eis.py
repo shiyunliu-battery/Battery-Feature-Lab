@@ -211,9 +211,35 @@ def test_multiple_spectra_are_not_fitted_as_one(tmp_path):
 
 
 def test_varying_conditions_within_one_spectrum_are_refused(tmp_path):
-    path = source(tmp_path, Temperature_degC=[25.0] * 16 + [35.0] * 16)
+    path = source(tmp_path, SOC_fraction=[0.5] * 16 + [0.6] * 16)
     with pytest.raises(ValueError, match="varies within"):
         observed(tmp_path, path, single_spectrum=True)
+
+
+@pytest.mark.parametrize("declared", [None, 25.0])
+def test_temperature_logged_at_every_point_is_recorded(tmp_path, declared):
+    logged = [22.0] * 10 + [22.5] * 20 + [29.0, None]
+    path = source(tmp_path, Temperature_degC=logged)
+    metadata = {"defaults": {"temperature_deg_c": declared}} if declared else {}
+
+    result = observed(tmp_path, path, single_spectrum=True, metadata=metadata)
+
+    condition = find(result, "operation.eis_conditions")["attributes"]["conditions"][
+        "temperature_deg_c"
+    ]
+    assert condition["readings"] == {
+        "median": 22.5,
+        "minimum": 22.0,
+        "maximum": 29.0,
+        "points": 31,
+        "source": "Temperature_degC",
+    }
+    expected = (
+        (25.0, "declared", "metadata")
+        if declared
+        else (22.5, "reported", "median of Temperature_degC")
+    )
+    assert (condition["value"], condition["status"], condition["source"]) == expected
 
 
 def test_duplicate_grid_skips_providers_without_averaging(tmp_path, monkeypatch):

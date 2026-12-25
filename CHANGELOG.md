@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- EIS: a temperature logged at every point of a spectrum no longer refuses the spectrum (BDC bdc_000394). The
+  condition records the median, minimum, maximum and number of points. A declared temperature stays the value.
+- Updated the development lockfile to Battery Data Steward 0.7.16.
+
 ## 0.15.1 - 2026-12-20
 
 - Keep brief current steps distinct from handovers. Use the local recording interval for sufficiently sampled steps and preserve unknown integrals across gaps.
