@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.2 - 2026-12-25
 
 - EIS: a temperature logged at every point of a spectrum no longer refuses the spectrum (BDC bdc_000394). The
   condition records the median, minimum, maximum and number of points. A declared temperature stays the value.
