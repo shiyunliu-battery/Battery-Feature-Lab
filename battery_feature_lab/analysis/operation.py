@@ -127,6 +127,7 @@ def analyze_operation(
                     "previous_phase": segment.get("previous_phase"),
                     "next_phase": segment.get("next_phase"),
                     "source_step_index": segment.get("source_step_index"),
+                    **segment["tester"],
                     "segmentation_basis": segment["segmentation_basis"],
                     "phase_label_basis": segment["phase_label_basis"],
                     "pyprobe_window_phase_filter_rows": phase_filter_count,
@@ -536,6 +537,11 @@ def _phase_segments(
         step_change = np.zeros(max(len(phases) - 1, 0), dtype=bool)
         segmentation_basis = "phase_change"
     edges, clocks = step_support(frame)
+    tester = {
+        attribute: frame[column]
+        for attribute, column in (("source_loop_index", "loop_index"), ("source_step_end", "step_end"))
+        if column in frame.columns
+    }
     cycle_change = np.zeros_like(step_change)
     if source_steps is not None and "cycle_index" in frame.columns:
         cycle = frame["cycle_index"].cast(pl.Float64, strict=False).to_numpy()
@@ -586,6 +592,8 @@ def _phase_segments(
                 "source_step_index": (
                     int(source_steps[start]) if source_steps is not None else None
                 ),
+                # What the tester wrote on the segment's last record: its loop, and why the step ended.
+                "tester": {name: column[int(end) - 1] for name, column in tester.items()},
                 "segmentation_basis": segmentation_basis,
                 "phase_label_basis": "numbered_step_current_shape" if phases[start] == "dynamic" else phase_label_basis,
                 "duration_s": duration,

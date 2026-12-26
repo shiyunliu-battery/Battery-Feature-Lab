@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.3 - 2026-12-26
+
+- Use what the tester records about its steps, where Battery Data Steward reads it (Chroma). Segments and phase
+  records carry the loop counter and why each step ended. A short CC-CV taper is no longer taken for constant current.
+- A discharge the tester stopped short, or one after a charge it stopped short, is a partial discharge: it does not
+  run from full to empty. Files without a recorded reason are read as before.
+
 ## 0.15.2 - 2026-12-25
 
 - EIS: a temperature logged at every point of a spectrum no longer refuses the spectrum (BDC bdc_000394). The

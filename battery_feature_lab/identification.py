@@ -109,6 +109,8 @@ class Segment:
     step: int | None = None
     cycle: int | None = None
     label: str | None = None
+    loop: int | None = None  # the tester's own loop counter
+    step_end: str | None = None  # why the step ended, as BDS names the tester's reason
     end_current_A: float | None = None
     voltage_V: float | None = None  # held voltage of a CV part
     temperature_mean_C: float | None = None
@@ -148,7 +150,7 @@ class Segment:
         out = {"i": self.index, "rows": [self.first_row, self.last_row]}
         if self.records is not None:
             out["records"] = list(self.records)
-        for key in ("step", "cycle", "label"):
+        for key in ("step", "cycle", "label", "loop", "step_end"):
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
         out.update(
@@ -466,6 +468,9 @@ def identify(
     steps = _column(frame, "step_index", dtype=object)
     cycles = _column(frame, "cycle_index", dtype=object)
     records = _column(frame, "record_index", dtype=object)
+    loops, step_ends, step_labels = (
+        _column(frame, name, dtype=object) for name in ("loop_index", "step_end", "step_label")
+    )
     label_name = label_column(frame)
     labels = _column(frame, label_name, dtype=object) if label_name else None
     temp_name = cell_temperature_column(frame)
@@ -544,6 +549,14 @@ def identify(
             else:
                 mode = "charge" if pos >= neg else "discharge"
                 control, setpoint, end_i, held = _control(Ik, Vk, s)
+                if (
+                    control == "CC"
+                    and step_ends is not None
+                    and step_labels is not None
+                    and step_ends[b0 - 1] == "current"
+                    and "CC-CV" in str(step_labels[a0]).upper()
+                ):  # a taper too short to show in the current's spread, stated by the tester
+                    control, end_i, held = "CC-CV", float(abs(Ik[-1])), float(Vk[-1])
         sign = -1.0 if mode == "discharge" else 1.0
         duration = recorded_difference(edges[b0], edges[a0])
         if b0 == n and clocks.get(a0) is None:
@@ -599,6 +612,10 @@ def identify(
                 and not (isinstance(cycles[a0], float) and math.isnan(cycles[a0]))
             ):
                 seg.cycle = int(cycles[a0])
+            if loops is not None and loops[a0] is not None:
+                seg.loop = int(loops[a0])
+            if step_ends is not None:
+                seg.step_end = step_ends[b0 - 1]
         if labels is not None:
             seg.label = str(labels[a0])
         if temperature is not None:

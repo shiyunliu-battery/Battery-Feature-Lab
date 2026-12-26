@@ -20,6 +20,8 @@ def _samples(seg: dict) -> int | None:
     return rows[1] - rows[0] + 1 if rows else None
 
 
+# A step the tester ended for one of these reasons did not run to a voltage or current limit.
+STOPPED_SHORT = {"time", "capacity", "function", "aborted", "error"}
 TRANSITION_MAX_S = 1.0  # a step of one or two samples lasting less than this is the instrument passing between steps
 HANDOVER_FRACTION = 0.05  # ... at a current between its neighbours' currents, within this fraction of the larger
 
@@ -227,7 +229,7 @@ def _pulse_context(
     return pulses, changes
 
 
-def _groups(found, pulses, changes, before_charge, tolerance):
+def _groups(found, pulses, changes, before_charge, stopped, tolerance):
     """Partition repeats by operation and level, keeping original ordinals for the draft."""
     groups = {}
     for ordinal, seg in enumerate(found, 1):
@@ -238,9 +240,10 @@ def _groups(found, pulses, changes, before_charge, tolerance):
             pulses.get(occurrence),
             occurrence in changes,
             occurrence in before_charge and occurrence not in pulses,
+            occurrence in stopped and occurrence not in pulses,
         )
         groups.setdefault(key, []).append((ordinal, seg))
-    for (mode, control, pulse, adjustment, initial), rows in groups.items():
+    for (mode, control, pulse, adjustment, initial, short), rows in groups.items():
 
         def level(row, control=control, mode=mode):
             segment = row[1]
@@ -255,10 +258,10 @@ def _groups(found, pulses, changes, before_charge, tolerance):
             if group and level(row) - level(group[0]) > (
                 0.01 if control == "CV" else tolerance * level(group[0])
             ):
-                yield group, pulse, adjustment, initial
+                yield group, pulse, adjustment, initial, short
                 group = []
             group.append(row)
-        yield group, pulse, adjustment, initial
+        yield group, pulse, adjustment, initial, short
 
 
 def identify_steps(
@@ -269,6 +272,8 @@ def identify_steps(
     Step -1 is outside the numbered programme. Without step numbers, consecutive
     like-direction parts form one phase, including a split CC then CV charge.
     A timed pulse proposal alone never establishes a full HPPC test.
+    Where the tester says why steps ended, a discharge that was stopped short, or that follows a charge
+    stopped short, is a partial discharge: it does not run from full to empty.
     """
     steps = []
     numbered = any(seg.get("step") is not None for seg in segments)
@@ -277,7 +282,8 @@ def identify_steps(
     around = _neighbours(segments)
     occurrences: OrderedDict[int, list[dict]] = OrderedDict()
     charged = False
-    before_charge = set()
+    before_charge, stopped = set(), set()
+    charge_end = None
     for order, seg in enumerate(segments, start=1):
         number = (
             int(seg["step"])
@@ -290,14 +296,17 @@ def identify_steps(
             occurrences.setdefault(number, []).append(seg)
             if not charged and seg.get("mode") == "discharge":
                 before_charge.add((number, len(occurrences[number])))
+            if seg.get("mode") == "discharge" and STOPPED_SHORT & {charge_end, seg.get("step_end")}:
+                stopped.add((number, len(occurrences[number])))
             if seg.get("mode") == "charge" and not _transition([seg], around, current_tolerance_rel):
                 charged = True
+                charge_end = seg.get("step_end")
     pulses, changes = _pulse_context(segments, occurrences, around)
     for number, found in occurrences.items():
         transition = found[-1] is not segments[-1] and _transition(found, around, current_tolerance_rel)
         variants = []
-        for group, pulse, adjustment, uncharged in _groups(
-            found, pulses, changes, before_charge, current_tolerance_rel
+        for group, pulse, adjustment, uncharged, short in _groups(
+            found, pulses, changes, before_charge, stopped, current_tolerance_rel
         ):
             # Pick a measured representative near the middle of the level.
             seg = group[len(group) // 2][1]
@@ -314,6 +323,8 @@ def identify_steps(
                 kind = "cccv_charge"
             elif control == "CV" and mode == "charge":
                 kind = "cv_charge"
+            elif control == "CC-CV" and mode == "discharge" and (uncharged or short):
+                kind, initial = "partial_discharge", uncharged
             elif control == "CC" and mode in ("charge", "discharge"):
                 if adjustment:
                     kind = "partial_discharge"
@@ -323,6 +334,8 @@ def identify_steps(
                     kind = "partial_discharge"
                 elif uncharged:
                     kind, initial = "partial_discharge", True
+                elif short:
+                    kind = "partial_discharge"
                 else:
                     kind = f"cc_{mode}"
             else:

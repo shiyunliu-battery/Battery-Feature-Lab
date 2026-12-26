@@ -348,3 +348,31 @@ def test_a_zero_current_sample_is_a_hand_over_whatever_its_neighbours():
     assert {s.number: s for s in bfl.identify_steps(first)}[12].kind == "transition"
     between = [_brief(1, -2.5, 6, 5.0), _brief(2, 0.0, 1, 0.2), _brief(3, -2.5, 6, 5.0), _brief(4, 0.0, 60, 600.0)]
     assert {s.number: s for s in bfl.identify_steps(between)}[2].kind == "transition"
+
+
+def _discharges(charge_end, discharge_end, control="CC"):
+    rows = [
+        {"step": 1, "mode": "charge", "control": "CC-CV", "current_A": 1.0, "step_end": charge_end},
+        {"step": 2, "mode": "rest", "control": "rest", "step_end": "time"},
+        {"step": 3, "mode": "discharge", "control": control, "current_A": -0.2, "step_end": discharge_end},
+    ]
+    return bfl.identify_steps([dict(r, duration_s=3600.0, rows=[0, 99]) for r in rows])[-1].kind
+
+
+def test_the_testers_reason_tells_a_partial_discharge_from_a_full_one():
+    assert _discharges("current", "voltage") == "cc_discharge"
+    assert _discharges(None, None) == "cc_discharge"  # not recorded: as before
+    assert _discharges("current", "function") == "partial_discharge"
+    assert _discharges("capacity", "voltage") == "partial_discharge"
+    assert _discharges("function", "current", "CC-CV") == "partial_discharge"
+    assert _discharges("current", "error") == "partial_discharge"
+
+
+def test_a_short_taper_the_tester_states_is_cc_cv_and_the_step_facts_are_kept():
+    currents = [-1.0] * 99 + [-0.05]
+    ends = [None] * 99 + ["current"]
+    data = frame(currents, step_index=[6] * 100, loop_index=[3] * 100, step_end=ends)
+    assert bfl.identify(data).segments[0].control == "CC"
+    stated = data.with_columns(pl.lit("CC-CV Discharge").alias("step_label"))
+    found = bfl.identify(stated).segments[0]
+    assert (found.control, found.end_current_A, found.loop, found.step_end) == ("CC-CV", -0.05, 3, "current")
