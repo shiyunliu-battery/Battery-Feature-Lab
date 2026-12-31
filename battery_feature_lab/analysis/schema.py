@@ -93,7 +93,9 @@ DEFAULT_ANALYSIS_POLICY: Mapping[str, float] = MappingProxyType({
     "gitt_overlap_min_rest_to_step_ratio": 2.0,
     "gitt_overlap_max_c_rate": 1.0,
     "gitt_min_steps": 5.0,
-    "low_rate_max_c_rate": 0.1,
+    # C/20, with 5 % for a recorded rate that differs from the programmed one: C/20 discharges of bdc_000060, bdc_000024
+    # and bdc_000014 record up to 0.0511 C.
+    "low_rate_max_c_rate": 0.0525,
     "low_rate_min_capacity_fraction": 0.8,
     "voltage_limit_tolerance_v": 0.02,
     "soc_anchor_min_run_fraction": 0.5,

@@ -176,6 +176,15 @@ def test_low_rate_runs_are_found():
     assert {r["phase"] for r in low} == {"charge", "discharge"}
 
 
+@pytest.mark.parametrize(("current", "rated", "low"), [
+    (0.153249, 3.0, True), (0.250300, 5.0, True), (0.1989, 2.0, False), (0.50004, 5.0, False)])
+def test_a_low_rate_is_c_20_or_slower(current, rated, low):
+    """Recorded currents of C/20 discharges (bdc_000060, bdc_000014) and of C/10 discharges (bdc_000441, bdc_000305)."""
+    config = AnalysisConfig(nominal_capacity_ah=rated)
+    run = {"main_current_a": -current, "q_abs_ah": 0.95 * rated, "has_time_gap": False}
+    assert bool(ts.find_low_rate_runs([run], rated, config)) is low
+
+
 @pytest.mark.parametrize(("current", "low"), [(0.4, False), (0.1, True)])
 def test_a_transition_sample_does_not_set_the_rate_of_a_run(current, low):
     """A run that starts with a 2.6 mA sample is a C/5 discharge at 0.4 A on 2 Ah, not a C/770 one."""
@@ -191,7 +200,8 @@ def test_a_transition_sample_does_not_set_the_rate_of_a_run(current, low):
 @pytest.mark.parametrize(("rated", "found"), [(None, [True, False]), (2.0, [True, True])])
 def test_a_rated_capacity_keeps_the_rate_of_a_test_while_the_cell_ages(rated, found):
     """Cell n031 of bdc_000441, rated 2 Ah: the same 0.1989 A discharge after 50 and after 500 cycles."""
-    config = AnalysisConfig(rest_current_threshold_a=1e-3, nominal_capacity_ah=rated)
+    config = AnalysisConfig(rest_current_threshold_a=1e-3, nominal_capacity_ah=rated,
+                            analysis_policy={"low_rate_max_c_rate": 0.1})
     runs = [{"main_current_a": -0.1989, "q_abs_ah": q, "has_time_gap": False} for q in (2.03725, 1.95141)]
     low = [ts.find_low_rate_runs([run], run["q_abs_ah"], config) for run in runs]
     assert [bool(x) for x in low] == found
