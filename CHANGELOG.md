@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.4 - 2026-12-31
+
+- The rate of a low-rate run (`operation.low_rate_run`) comes from the rated capacity when it is given. It came from the
+  capacity measured in the same file, so one 0.199 A check on a 2 Ah cell was a low-rate run while the cell was fresh
+  and not once it had aged (bdc_000441). Each record states its basis (`c_rate_basis`). Without a rated capacity,
+  the rate uses measured capacity.
+- A low-rate run is C/20 or slower (was C/10), so a capacity check at C/10 is no longer read as a pseudo-OCV test
+  (bdc_000441). The limit `low_rate_max_c_rate` is 0.0525: C/20 discharges of bdc_000060, bdc_000024 and bdc_000014
+  record up to 0.0511 C. Without a rated capacity, a C/20 test of a cold or aged cell can exceed the limit.
+
 ## 0.15.3 - 2026-12-26
 
 - Use what the tester records about its steps, where Battery Data Steward reads it (Chroma). Segments and phase

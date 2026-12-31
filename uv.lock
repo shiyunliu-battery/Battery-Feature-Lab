@@ -99,7 +99,7 @@ wheels = [
 
 [[package]]
 name = "battery-feature-lab"
-version = "0.15.3"
+version = "0.15.4"
 source = { editable = "." }
 dependencies = [
     { name = "battery-data-steward" },
