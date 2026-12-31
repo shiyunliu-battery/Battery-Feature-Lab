@@ -247,6 +247,9 @@ def analyze_test_structure(
                     "cycle_index_at_start": signal["segments"][
                         next(s["number"] for s in signal["segments"] if s["start"] == run["start"])
                     ]["cycle_start"],
+                    "c_rate_basis": "nominal capacity supplied by the caller"
+                    if config.nominal_capacity_ah
+                    else basis["reference_basis"],
                 },
                 metrics={
                     "c_rate": metric(run["c_rate"], "1/h"),

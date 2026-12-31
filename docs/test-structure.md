@@ -88,7 +88,9 @@ step also fits the pulse charge fraction, the rest must be at least twice as lon
 Steps of the same size that are separated by charging or discharging (a pulse repeated in every cycle, or the
 one-sample step a cycler logs when a discharge reaches its cutoff) are not a titration. A rest that the cycler
 splits into several programme steps (repeated until the voltage settles) is one rest. A low-rate run
-(`operation.low_rate_run`) holds at least 80 % of the capacity at C/10 or less.
+(`operation.low_rate_run`) holds at least 80 % of the capacity the file shows at C/10 or less. The rate is taken from
+the rated capacity (`nominal_capacity_ah`), so a test keeps its rate while the cell ages, and from the capacity the
+file shows only when no rated capacity is given (`c_rate_basis` says which).
 
 Each titration has its own table (`response.gitt_ocv`): one row for the rest before step 1 (`after_step` 0) and one
 for the rest after each step, with the last voltage sample of the rest, the charge moved since step 1 began, the

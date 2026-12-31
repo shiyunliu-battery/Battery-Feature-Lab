@@ -188,6 +188,17 @@ def test_a_transition_sample_does_not_set_the_rate_of_a_run(current, low):
         assert found[0]["c_rate"] == pytest.approx(current / basis["reference_capacity_ah"], rel=0.05)
 
 
+@pytest.mark.parametrize(("rated", "found"), [(None, [True, False]), (2.0, [True, True])])
+def test_a_rated_capacity_keeps_the_rate_of_a_test_while_the_cell_ages(rated, found):
+    """Cell n031 of bdc_000441, rated 2 Ah: the same 0.1989 A discharge after 50 and after 500 cycles."""
+    config = AnalysisConfig(rest_current_threshold_a=1e-3, nominal_capacity_ah=rated)
+    runs = [{"main_current_a": -0.1989, "q_abs_ah": q, "has_time_gap": False} for q in (2.03725, 1.95141)]
+    low = [ts.find_low_rate_runs([run], run["q_abs_ah"], config) for run in runs]
+    assert [bool(x) for x in low] == found
+    if rated:
+        assert {x[0]["c_rate"] for x in low} == {0.1989 / 2.0}
+
+
 def test_no_open_circuit_voltage_source_is_built():
     """BFL builds no OCV curve: no pulse-rest, low-rate or GITT source, and no slope."""
 

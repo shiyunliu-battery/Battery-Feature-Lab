@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The rate of a low-rate run (`operation.low_rate_run`) comes from the rated capacity when it is given. It came from the
+  capacity measured in the same file, so one 0.199 A check on a 2 Ah cell was a low-rate run while the cell was fresh
+  and not once it had aged (bdc_000441). Each record states its basis (`c_rate_basis`). Files without a rated capacity
+  are read as before.
+
 ## 0.15.3 - 2026-12-26
 
 - Use what the tester records about its steps, where Battery Data Steward reads it (Chroma). Segments and phase

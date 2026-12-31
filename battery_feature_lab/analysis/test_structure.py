@@ -725,15 +725,18 @@ def find_low_rate_runs(
     config: AnalysisConfig,
 ) -> list[dict[str, Any]]:
     """Runs that cover most of the capacity at a low rate: the rate of the segment that moved most of the run's
-    charge, not of its first sample (which may be a tester's transition at a few milliamperes)."""
+    charge, not of its first sample (which may be a tester's transition at a few milliamperes). The rate is taken
+    from the rated capacity where the caller gives it, so one test keeps its rate while the cell ages; what the run
+    covers is a part of the capacity the cell has now."""
 
     if not reference_capacity_ah:
         return []
     max_rate = config.policy("low_rate_max_c_rate")
     min_fraction = config.policy("low_rate_min_capacity_fraction")
+    rated = config.nominal_capacity_ah
     out = []
     for run in runs:
-        c_rate = abs(run["main_current_a"]) / reference_capacity_ah
+        c_rate = abs(run["main_current_a"]) / (rated or reference_capacity_ah)
         if (
             run["q_abs_ah"] / reference_capacity_ah >= min_fraction
             and c_rate <= max_rate
