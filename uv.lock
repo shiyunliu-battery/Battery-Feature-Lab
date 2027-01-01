@@ -83,7 +83,7 @@ wheels = [
 
 [[package]]
 name = "battery-data-steward"
-version = "0.7.16"
+version = "0.7.19"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "openpyxl" },
@@ -92,14 +92,14 @@ dependencies = [
     { name = "reportlab" },
     { name = "xlrd" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f9/75/a42d411eb75c708a6a35f42f0be14e2e0a51780fca5eb28576a03d568487/battery_data_steward-0.7.16.tar.gz", hash = "sha256:cb8c1683046dc002866dd68c44f5907498449a8475532168c3a72fae82455021", size = 255073, upload-time = "2026-12-25T17:28:09.588Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/bf/c7faf78a149c367a990def1277e45aea0bf965baff0d455ebb38d3628ad1/battery_data_steward-0.7.19.tar.gz", hash = "sha256:05b9d994c1debe1b039c8d3e7e8dbabc2aadcfec2ad5c919dbd7b84ac1e5880c", size = 266320, upload-time = "2027-01-01T21:47:10.499Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f4/da/5a174faa2aeb1d0283509880f3ed59130d68b85b41a7e58882044cde566d/battery_data_steward-0.7.16-py3-none-any.whl", hash = "sha256:033c6b0c5a5a150caf5d12a0766a4fd0afba7257f12b83ad5ecf30460042bea2", size = 230704, upload-time = "2026-12-25T17:28:08.229Z" },
+    { url = "https://files.pythonhosted.org/packages/34/64/b272e09383e090a13f63fa99a460f4ac88688526789f4afa5bb0d0fcf8bb/battery_data_steward-0.7.19-py3-none-any.whl", hash = "sha256:bf919bef3af3949433b99a56f6b983c06e476ed3293bd8efcdca1ab22d4f4801", size = 239759, upload-time = "2027-01-01T21:47:09.288Z" },
 ]
 
 [[package]]
 name = "battery-feature-lab"
-version = "0.15.5"
+version = "0.15.6"
 source = { editable = "." }
 dependencies = [
     { name = "battery-data-steward" },
@@ -130,7 +130,7 @@ eis = [
 
 [package.metadata]
 requires-dist = [
-    { name = "battery-data-steward", specifier = ">=0.7.9,<0.8" },
+    { name = "battery-data-steward", specifier = ">=0.7.19,<0.8" },
     { name = "batterydf", marker = "extra == 'bdf'", specifier = "==0.1.0" },
     { name = "eisfit", marker = "extra == 'eis'", specifier = "==0.2.0" },
     { name = "impedance", marker = "extra == 'eis'", specifier = "==1.7.1" },
