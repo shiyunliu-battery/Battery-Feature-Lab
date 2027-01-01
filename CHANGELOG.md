@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.15.6 - 2027-01-01
 
+- Requires Battery Data Steward 0.7.19. Earlier versions could read the modulus as both parts of an impedance table and
+  the net charge of a BaSyTec file as its charge capacity. Results from such files should be computed again.
 - EIS: read tester exports whose column names only Battery Data Steward knows, such as Zahner Thales lists
   (bdc_000361, bdc_000426) and Metrohm Autolab sweeps (bdc_000441). Intake takes the columns and the sign of the
   imaginary part from BDS and records it (`columns_identified_by`). It asked for a manual mapping before. Columns
