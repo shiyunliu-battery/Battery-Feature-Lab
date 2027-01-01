@@ -465,5 +465,8 @@ def test_a_numbered_step_reports_the_parts_its_current_falls_into():
 
     assert [(p["phase"], p["start"]) for p in _phase_segments(data.with_row_index("_source_row"), found.rest_threshold_A)] == [
         ("rest", 0), ("charge", 3), ("rest", 9), ("charge", 12), ("rest", 20)]
+    # the last row of a file ends where it was recorded, as in an analysis (bdc_000083)
+    last = bfl.identify(frame([0.0] * 3 + [-7.2] * 6 + [0.0], step_index=[1] * 3 + [2] * 7)).segments[1].phases[-1]
+    assert (last.mode, last.first_row, last.duration_s) == ("rest", 9, 0.0)
     # a drive cycle under one step number stays whole
     assert bfl.identify(frame([-2.0, 2.0] * 12, step_index=[4] * 24)).segments[0].phases is None

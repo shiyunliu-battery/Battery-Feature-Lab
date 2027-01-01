@@ -607,7 +607,7 @@ def identify(
         for group, mapping in (members or {}).items()
     }
 
-    def measured(index: int, a0: int, b0: int) -> Segment:
+    def measured(index: int, a0: int, b0: int, part: bool = False) -> Segment:
         rows = slice(a0, b0)
         I, V, t = current[rows], voltage[rows], time[rows]
         known = np.isfinite(I)
@@ -641,7 +641,7 @@ def identify(
                     control, end_i, held = "CC-CV", float(abs(Ik[-1])), float(Vk[-1])
         sign = -1.0 if mode == "discharge" else 1.0
         duration = recorded_difference(edges[b0], edges[a0])
-        if b0 == n and clocks.get(a0) is None:
+        if b0 == n and clocks.get(a0) is None and not part:  # an analysis ends a phase at the last record
             # Preserve the programme-token convention for recordings without a step clock.
             duration = recorded_difference(duration, -(sampling or 0.0))  # exact sum, as written
         limit = _gap_limit(t, sampling, s)
@@ -730,7 +730,7 @@ def identify(
                 continue
             seg.phases = []
             for a0, b0 in itertools.pairwise([seg.first_row, *inside.tolist(), seg.last_row + 1]):
-                part = measured(seg.index, a0, b0)
+                part = measured(seg.index, a0, b0, part=True)
                 known = current[a0:b0][finite[a0:b0]]
                 part.mode = {0: "rest", 1: "charge", -1: "discharge", 2: "unknown"}[int(phase[a0])]
                 part.median_current_A = recorded_median(np.abs(known)) if known.size else None
