@@ -32,9 +32,11 @@ from battery_feature_lab.analysis.schema import (
 )
 from battery_feature_lab.identification import (
     IdentificationSettings,
+    current_phases,
     current_scale,
     current_shape,
     derived_rest_threshold,
+    source_phases,
 )
 from battery_feature_lab.timing import (
     INTEGRATION_BASIS,
@@ -516,7 +518,7 @@ def _phase_segments(
     inferred[finite_current & (np.abs(current) <= threshold)] = "rest"
     inferred[finite_current & (current > threshold)] = "charge"
     inferred[finite_current & (current < -threshold)] = "discharge"
-    source_phase = _source_phases(frame)
+    source_phase = source_phases(frame)
     phases = source_phase if source_phase is not None else inferred
     phase_label_basis = "source_step_type" if source_phase is not None else "current_threshold"
     times = frame["test_time_s"].cast(pl.Float64).to_numpy()
@@ -550,6 +552,8 @@ def _phase_segments(
     if source_steps is not None:
         # A drive cycle is one tester step: keep it whole instead of cutting it at every change of direction.
         phases = _dynamic_steps(phases, current, source_steps, step_change | cycle_change, threshold)
+    elif source_phase is None:
+        phases, step_change = _unnumbered_phases(phases, current, times, threshold)
     phase_change = phases[1:] != phases[:-1]
     boundary_change = phase_change | step_change
     if np.any(cycle_change & ~boundary_change):
@@ -595,7 +599,10 @@ def _phase_segments(
                 # What the tester wrote on the segment's last record: its loop, and why the step ended.
                 "tester": {name: column[int(end) - 1] for name, column in tester.items()},
                 "segmentation_basis": segmentation_basis,
-                "phase_label_basis": "numbered_step_current_shape" if phases[start] == "dynamic" else phase_label_basis,
+                "phase_label_basis": (
+                    phase_label_basis if phases[start] != "dynamic"
+                    else "numbered_step_current_shape" if source_steps is not None else "current_shape"
+                ),
                 "duration_s": duration,
                 "timing": {
                     "observed_sample_span_s": recorded_difference(times[end - 1], times[start]),
@@ -651,6 +658,28 @@ def _check_counter(observations: dict, timing: dict, flags: list[str], config: A
     observations["integral_minus_counter_fraction"] = result
 
 
+def _unnumbered_phases(
+    phases: np.ndarray, current: np.ndarray, times: np.ndarray, threshold: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Without step numbers, cut as identify() does: one dynamic block is one phase, and a ramp sample belongs to
+    the run beside it. Returns the phases and the cuts between two dynamic blocks.
+
+    Below identify()'s own derived threshold only the dynamic blocks are taken from it, so that noise around zero
+    in a rest cannot make one and the given threshold still separates rest from current.
+    """
+    out = phases.copy()
+    cuts = np.zeros(max(len(phases) - 1, 0), dtype=bool)
+    derived = derived_rest_threshold(current_scale(current), IdentificationSettings())
+    # a threshold passed on from identify() may have been rounded
+    same = threshold >= derived or np.isclose(threshold, derived, rtol=1e-4)
+    for start, end, phase in current_phases(current, times, max(threshold, derived)):
+        if phase == "dynamic" or same:
+            out[start:end] = phase
+        if phase == "dynamic" and start:
+            cuts[start - 1] = True
+    return out, cuts
+
+
 def _dynamic_steps(
     phases: np.ndarray,
     current: np.ndarray,
@@ -675,27 +704,6 @@ def _dynamic_steps(
         if values.size and current_shape(values, limit, settings)[0] == "dynamic":
             out[start:end] = "dynamic"
     return out
-
-
-def _source_phases(frame: pl.DataFrame) -> np.ndarray | None:
-    candidates = [name for name in ("step_type", "raw:Step Type") if name in frame.columns]
-    if not candidates:
-        return None
-    values = frame[candidates[0]].cast(pl.String, strict=False).to_numpy()
-    normalized: list[str | None] = []
-    for value in values:
-        text = "" if value is None else str(value).lower()
-        if any(token in text for token in ("discharge", "dchg", "dischg")):
-            normalized.append("discharge")
-        elif any(token in text for token in ("charge", "chg", "cccv")):
-            normalized.append("charge")
-        elif any(token in text for token in ("rest", "pause", "ocv", "relax")):
-            normalized.append("rest")
-        else:
-            normalized.append(None)
-    if any(value is None for value in normalized):
-        return None
-    return np.asarray(normalized, dtype=object)
 
 
 def _add_adjacency(segments: list[dict[str, Any]]) -> None:

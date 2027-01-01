@@ -26,12 +26,22 @@ TRANSITION_MAX_S = 1.0  # a step of one or two samples lasting less than this is
 HANDOVER_FRACTION = 0.05  # ... at a current between its neighbours' currents, within this fraction of the larger
 
 
-def _neighbours(segments: list[dict]) -> dict[int, tuple[dict | None, dict | None]]:
-    """Each segment's neighbours in the file, by identity."""
-    return {
-        id(seg): (segments[i - 1] if i else None, segments[i + 1] if i + 1 < len(segments) else None)
-        for i, seg in enumerate(segments)
-    }
+def _neighbours(
+    segments: list[dict], numbered: bool = True
+) -> dict[int, tuple[dict | None, dict | None]]:
+    """Each segment's neighbours in the file, by identity. Without step numbers, the nearest that are not brief:
+    the current can pass through several brief parts on its way from one step to the next."""
+    steps = [numbered or not _brief(seg, numbered=False) for seg in segments]
+    before, after = [], []
+    last = None
+    for seg, step in zip(segments, steps, strict=True):
+        before.append(last)
+        last = seg if step else last
+    last = None
+    for seg, step in zip(reversed(segments), reversed(steps), strict=True):
+        after.append(last)
+        last = seg if step else last
+    return {id(seg): ends for seg, ends in zip(segments, zip(before, reversed(after), strict=True), strict=True)}
 
 
 def _at(seg: dict | None, end: str) -> float | None:
@@ -62,8 +72,22 @@ def _handover(seg: dict, before: dict | None, after: dict | None, tolerance: flo
     return min(ends) - margin <= level <= max(ends) + margin
 
 
+def _brief(seg: dict, numbered: bool = True) -> bool:
+    """One or two samples lasting under TRANSITION_MAX_S, and the next step begins within two such spans: a long
+    rest logged once, at its start, is not brief. Without step numbers a part is cut from the current alone, so
+    its samples do not count: an overshoot logged every millisecond has twenty."""
+    if not numbered:
+        limit = 2 * TRANSITION_MAX_S if (_samples(seg) or 3) <= 2 else TRANSITION_MAX_S
+        return seg.get("duration_s") is not None and seg["duration_s"] < limit
+    return (
+        (_samples(seg) or 3) <= 2
+        and (_elapsed(seg) or TRANSITION_MAX_S) < TRANSITION_MAX_S
+        and (seg.get("duration_s") or 0) < 2 * TRANSITION_MAX_S
+    )
+
+
 def _transition(
-    occurrences: list[dict], around: dict | None = None, tolerance: float = 0.02
+    occurrences: list[dict], around: dict | None = None, tolerance: float = 0.02, numbered: bool = True
 ) -> bool:
     """A step of one or two samples lasting under TRANSITION_MAX_S in every occurrence, by the source's step clock
     where identify read one (an Arbin step of one sample at 0.12 s into it), else by the span to the next step's
@@ -71,11 +95,8 @@ def _transition(
     milliamperes in it, and would call a rest a discharge). With the file's segments (``around``, from _neighbours)
     the step's current must also belong to the hand-over (_handover): duration and sample count alone do not
     tell a hand-over from a short step that reached a current of its own."""
-    # and the next step begins within two such spans: a long rest logged once, at its start, is not a transition
     return all(
-        (_samples(o) or 3) <= 2
-        and (_elapsed(o) or TRANSITION_MAX_S) < TRANSITION_MAX_S
-        and (o.get("duration_s") or 0) < 2 * TRANSITION_MAX_S
+        _brief(o, numbered)
         and (around is None or _handover(o, *around.get(id(o), (None, None)), tolerance))
         for o in occurrences
     )
@@ -109,8 +130,9 @@ def _how_it_ends(occurrences: list[dict]) -> tuple[str, float] | None:
 
 def _phases(segments: list[dict]) -> list[dict]:
     """A file without a step column: consecutive segments of the same direction joined into one, as BFL cuts such
-    a file (by direction alone). A constant-current part followed by a constant-voltage part is one CC-CV segment;
-    other joins keep the first part's numbers and are marked as joined, for a person to describe."""
+    a file (by direction alone). A constant-current part followed by a constant-voltage part is one CC-CV segment.
+    A brief part at either end is the current rising or falling: the phase keeps the numbers of its main part.
+    Other joins keep the first part's numbers and are marked as joined, for a person to describe."""
     out: list[dict] = []
     for seg in segments:
         last = out[-1] if out else None
@@ -119,8 +141,13 @@ def _phases(segments: list[dict]) -> list[dict]:
             and seg.get("mode") == last.get("mode")
             and seg.get("mode") in ("charge", "discharge")
         ):
+            ramp = _brief(last, numbered=False), _brief(seg, numbered=False)
             joined = dict(last)
-            if last.get("control") == "CC" and seg.get("control") == "CV":
+            if ramp == (True, False):
+                joined = {**seg, **{k: last[k] for k in ("start_s", "v_start", "first_record_s", "start_basis") if k in last}}
+            elif ramp == (False, True):
+                pass
+            elif last.get("control") == "CC" and seg.get("control") == "CV":
                 joined.update(
                     control="CC-CV",
                     voltage_V=seg.get("voltage_V") or seg.get("v_end"),
@@ -279,7 +306,11 @@ def identify_steps(
     numbered = any(seg.get("step") is not None for seg in segments)
     if not numbered:
         segments = _phases(segments)
-    around = _neighbours(segments)
+    around = _neighbours(segments, numbered)
+
+    def passing(found):
+        return _transition(found, around, current_tolerance_rel, numbered)
+
     occurrences: OrderedDict[int, list[dict]] = OrderedDict()
     charged = False
     before_charge, stopped = set(), set()
@@ -298,12 +329,12 @@ def identify_steps(
                 before_charge.add((number, len(occurrences[number])))
             if seg.get("mode") == "discharge" and STOPPED_SHORT & {charge_end, seg.get("step_end")}:
                 stopped.add((number, len(occurrences[number])))
-            if seg.get("mode") == "charge" and not _transition([seg], around, current_tolerance_rel):
+            if seg.get("mode") == "charge" and not passing([seg]):
                 charged = True
                 charge_end = seg.get("step_end")
     pulses, changes = _pulse_context(segments, occurrences, around)
     for number, found in occurrences.items():
-        transition = found[-1] is not segments[-1] and _transition(found, around, current_tolerance_rel)
+        transition = found[-1] is not segments[-1] and passing(found)
         variants = []
         for group, pulse, adjustment, uncharged, short in _groups(
             found, pulses, changes, before_charge, stopped, current_tolerance_rel

@@ -6,8 +6,9 @@ block of dynamic current. The cut uses the best evidence the file has, in this o
     step column        the tester's step number (with the cycle number when there is one)
     step label         a per-row mode or step-type column (Maccor ``Md``, NEWARE ``Step Type``)
     current            change points of the current: a change of direction or a jump larger than a
-                       fraction of the file's current scale; runs of very short segments are then joined
-                       into one dynamic block (a drive cycle is one segment, not five hundred)
+                       fraction of the file's current scale; runs of very short segments whose current is
+                       dynamic as a whole are then joined into one block (a drive cycle is one segment, not
+                       five hundred; the pulses and rests of an HPPC test stay apart)
 
 Every segment keeps the rows and source records it spans, so a reader can go straight to those rows in the
 original file (as an MCAP chunk index points into the file without reading it).
@@ -137,6 +138,11 @@ class Segment:
     start_basis: str | None = (
         None  # 'step clock': start_s is the tester's step origin before the first row; else 'first record'
     )
+    phases: list[Segment] | None = (
+        None  # the parts of a numbered step whose current changes between rest, charge and discharge
+    )
+    median_current_A: float | None = None  # of such a part: the median |I| of its rows
+    median_interval_s: float | None = None  # ... and the median time between its rows
 
     def timed(self, pulse_max_s: float) -> bool:
         """Carry the duration in a protocol token for rests and short CC steps."""
@@ -186,6 +192,11 @@ class Segment:
         for key in ("temperature_mean_C", "temperature_max_C", "sign_changes"):
             if getattr(self, key) is not None:
                 out[key] = sig(getattr(self, key)) if key != "sign_changes" else self.sign_changes
+        for key in ("median_current_A", "median_interval_s"):
+            if getattr(self, key) is not None:
+                out[key] = sig(getattr(self, key), digits=None)
+        if self.phases:
+            out["phases"] = [part.as_json() for part in self.phases]
         return out
 
 
@@ -310,15 +321,19 @@ def _cuts_by_current(
     cuts |= set(jumps.tolist())
     bounds = [0, *sorted(cuts), len(current)]
     runs = [(a, b) for a, b in itertools.pairwise(bounds) if b > a]
-    # a single row between two runs, with a current between theirs, is a ramp sample: give it to the closer run
+    # A single row between two runs, with a current between theirs, is a ramp sample: give it to the closer run.
+    # One noisy row inside a run does not end it: what follows at the same level is the same run.
     merged: list[list[int]] = []
+    median = absorbed = None  # of the last run: its current, and whether a single row was just given to it
     for a, b in runs:
-        if b - a == 1 and merged and finite[a] and finite[merged[-1][0] : merged[-1][1]].all():
-            prev = merged[-1]
-            if abs(current[a] - np.median(current[prev[0] : prev[1]])) <= s.jump_fraction * scale:
-                prev[1] = b
-                continue
+        here = float(np.median(current[a:b])) if finite[a:b].all() else None
+        near = here is not None and median is not None and abs(here - median) <= s.jump_fraction * scale
+        if near and (b - a == 1 or (absorbed and mode[a] == mode[merged[-1][0]])):
+            merged[-1][1] = b
+            absorbed = b - a == 1
+            continue
         merged.append([a, b])
+        median, absorbed = here, False
     return [(a, b) for a, b in merged]
 
 
@@ -360,12 +375,28 @@ def current_shape(
 
 
 def _join_dynamic(
-    runs: list[tuple[int, int]], time: np.ndarray, s: IdentificationSettings
+    runs: list[tuple[int, int]],
+    current: np.ndarray,
+    time: np.ndarray,
+    threshold: float,
+    s: IdentificationSettings,
 ) -> tuple[list[tuple[int, int]], int]:
-    """Join long runs of short segments (and short gaps between such runs) into one block each."""
+    """Join long series of short segments (and short gaps between such series) into one block each.
+
+    A block must be dynamic as a whole. Pulses with the rests between them are short too, but they are steps
+    of their own. A series does not continue over a longer time without records.
+    """
 
     def length(a, b):
         return float(time[b - 1] - time[a]) if b - a > 1 else 0.0
+
+    def dynamic(first, last):
+        rows = current[runs[first][0] : runs[last][1]]
+        rows = rows[np.isfinite(rows)]
+        return bool(rows.size) and current_shape(rows, threshold, s)[0] == "dynamic"
+
+    def apart(i, j):  # from the last row of one run to the first row of another
+        return float(time[runs[j][0]] - time[runs[i][1] - 1])
 
     short = [length(a, b) < s.dynamic_short_s for a, b in runs]
     blocks: list[list[int]] = []  # [first run, last run] of each dynamic block
@@ -373,14 +404,13 @@ def _join_dynamic(
     while i < len(runs):
         if short[i]:
             j = i
-            while j + 1 < len(runs) and short[j + 1]:
+            while j + 1 < len(runs) and short[j + 1] and apart(j, j + 1) <= s.dynamic_bridge_s:
                 j += 1
-            if j - i + 1 >= s.dynamic_min_run:
+            if j - i + 1 >= s.dynamic_min_run and dynamic(i, j):
                 if (
                     blocks
-                    and runs[i][0] - runs[blocks[-1][1]][1] >= 0
-                    and float(time[runs[i][0]] - time[runs[blocks[-1][1]][1] - 1])
-                    <= s.dynamic_bridge_s
+                    and apart(blocks[-1][1], i) <= s.dynamic_bridge_s
+                    and dynamic(blocks[-1][0], j)
                 ):
                     blocks[-1][1] = j
                 else:
@@ -398,6 +428,58 @@ def _join_dynamic(
         i = last + 1
     out += runs[i:]
     return out, len(blocks)
+
+
+def current_phases(
+    current: np.ndarray,
+    time: np.ndarray,
+    threshold: float,
+    settings: IdentificationSettings | None = None,
+) -> list[tuple[int, int, str]]:
+    """Cut a recording without step numbers as identify() cuts it: [start, end) rows and their phase.
+
+    Consecutive parts of one direction are one phase, whatever their levels. Shared, so that an analysis and the
+    steps drafted from identify() count the same phases.
+    """
+    s = settings or IdentificationSettings()
+    runs, _ = _join_dynamic(
+        _cuts_by_current(current, threshold, current_scale(current), s), current, time, threshold, s
+    )
+    out: list[tuple[int, int, str]] = []
+    for a, b in runs:
+        known = current[a:b][np.isfinite(current[a:b])]
+        phase = "unknown"
+        if known.size:
+            phase, _, pos, neg = current_shape(known, threshold, s)
+            if phase == "active":
+                phase = "charge" if pos >= neg else "discharge"
+        if out and phase == out[-1][2] and phase in ("charge", "discharge"):
+            out[-1] = (out[-1][0], b, phase)
+        else:
+            out.append((a, b, phase))
+    return out
+
+
+def source_phases(frame: pl.DataFrame) -> np.ndarray | None:
+    """Rest, charge or discharge for every row as the tester labels them, or None where it does not say."""
+    candidates = [name for name in ("step_type", "raw:Step Type") if name in frame.columns]
+    if not candidates:
+        return None
+    values = frame[candidates[0]].cast(pl.String, strict=False).to_numpy()
+    normalized: list[str | None] = []
+    for value in values:
+        text = "" if value is None else str(value).lower()
+        if any(token in text for token in ("discharge", "dchg", "dischg")):
+            normalized.append("discharge")
+        elif any(token in text for token in ("charge", "chg", "cccv")):
+            normalized.append("charge")
+        elif any(token in text for token in ("rest", "pause", "ocv", "relax")):
+            normalized.append("rest")
+        else:
+            normalized.append(None)
+    if any(value is None for value in normalized):
+        return None
+    return np.asarray(normalized, dtype=object)
 
 
 def _control(current: np.ndarray, voltage: np.ndarray, s: IdentificationSettings):
@@ -509,7 +591,7 @@ def identify(
             )
     else:
         runs = _cuts_by_current(current, threshold, scale, s)
-        runs, joined = _join_dynamic(runs, time, s)
+        runs, joined = _join_dynamic(runs, current, time, threshold, s)
         basis = {"method": "current change points", "column": "current_a"}
         if steps is not None:
             basis["note"] = (
@@ -524,8 +606,8 @@ def identify(
         group: {name: _column(frame, column) for name, column in mapping.items()}
         for group, mapping in (members or {}).items()
     }
-    out: list[Segment] = []
-    for index, (a0, b0) in enumerate(runs):
+
+    def measured(index: int, a0: int, b0: int) -> Segment:
         rows = slice(a0, b0)
         I, V, t = current[rows], voltage[rows], time[rows]
         known = np.isfinite(I)
@@ -633,5 +715,25 @@ def identify(
                 if x.size:
                     values[member] = (float(x[-1]), float(x.min()), float(x.max()))
             seg.members[group] = values
-        out.append(seg)
+        return seg
+
+    out = [measured(index, a0, b0) for index, (a0, b0) in enumerate(runs)]
+    if basis["method"] == "step column" and source_phases(frame) is None:
+        # An analysis also cuts a numbered step where its current changes between rest, charge and discharge.
+        finite = np.isfinite(current)
+        level = np.where(finite, current, 0.0)
+        phase = np.where(~finite, 2, np.where(np.abs(level) <= threshold, 0, np.sign(level))).astype(int)
+        cuts = np.flatnonzero(phase[1:] != phase[:-1]) + 1
+        for seg in out:
+            inside = cuts[np.searchsorted(cuts, seg.first_row, "right") : np.searchsorted(cuts, seg.last_row, "right")]
+            if seg.mode == "dynamic" or not inside.size:
+                continue
+            seg.phases = []
+            for a0, b0 in itertools.pairwise([seg.first_row, *inside.tolist(), seg.last_row + 1]):
+                part = measured(seg.index, a0, b0)
+                known = current[a0:b0][finite[a0:b0]]
+                part.mode = {0: "rest", 1: "charge", -1: "discharge", 2: "unknown"}[int(phase[a0])]
+                part.median_current_A = recorded_median(np.abs(known)) if known.size else None
+                part.median_interval_s = recorded_interval_median(time[a0:b0])
+                seg.phases.append(part)
     return Identification(out, basis, scale, threshold, sampling, s)
