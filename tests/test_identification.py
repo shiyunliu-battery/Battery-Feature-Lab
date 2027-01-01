@@ -376,3 +376,97 @@ def test_a_short_taper_the_tester_states_is_cc_cv_and_the_step_facts_are_kept():
     stated = data.with_columns(pl.lit("CC-CV Discharge").alias("step_label"))
     found = bfl.identify(stated).segments[0]
     assert (found.control, found.end_current_A, found.loop, found.step_end) == ("CC-CV", -0.05, 3, "current")
+
+
+def steady(*parts, dt=1.0):
+    """Rows of (current, seconds) parts, one every dt seconds."""
+    currents = [amps for amps, seconds in parts for _ in range(round(seconds / dt))]
+    return frame(currents, test_time_s=[round(i * dt, 6) for i in range(len(currents))])
+
+
+def phases_of(data, threshold):
+    """The phases an analysis cuts, and those the steps are drafted from, each with its rows."""
+    from battery_feature_lab.analysis.operation import _phase_segments
+    from battery_feature_lab.programme import _phases
+
+    analysed = [(p["phase"], p["start"], p["end"] - 1)
+                for p in _phase_segments(data.with_row_index("_source_row"), threshold)]
+    drafted = [(p["mode"], *p["rows"]) for p in _phases([s.as_json() for s in bfl.identify(data).segments])]
+    return analysed, drafted
+
+
+def test_a_square_wave_without_step_numbers_is_one_phase():
+    # bdc_000100: 3.75 A out and in, every half second for 8 h, was cut into 345,622 phases
+    data = steady((0.0, 90), *[(-3.75, 2), (3.75, 2)] * 20, (0.0, 90))
+    analysed, drafted = phases_of(data, bfl.identify(data).rest_threshold_A)
+    assert [p for p, *_ in analysed] == ["rest", "dynamic", "rest"]
+    assert analysed == drafted
+    # a threshold below the noise in a rest keeps its cuts, but makes no dynamic block of them
+    noisy = frame([0.0] * 50 + [1e-3, -1e-3] * 20 + [-2.0] * 50)
+    assert "dynamic" not in {p for p, *_ in phases_of(noisy, 1e-4)[0]}
+
+
+def test_pulses_and_their_rests_are_not_one_block():
+    # bdc_000078: pulses of an HPPC test, joined into a 160 s "rest"
+    pulse = [(-187.5, 30), (0.0, 40), (125.0, 10), (0.0, 50)]
+    data = steady((0.0, 90), *pulse * 4, (-41.7, 90))
+    found = bfl.identify(data)
+    assert "dynamic_blocks_joined" not in found.basis
+    assert [s.mode for s in found.segments[1:5]] == ["discharge", "rest", "charge", "rest"]
+    analysed, drafted = phases_of(data, found.rest_threshold_A)
+    assert analysed == drafted and len(analysed) == 18
+
+
+def test_a_dynamic_block_does_not_continue_over_a_time_without_records():
+    data = frame([-3.0, 3.0] * 20 + [-6.0, 6.0] * 20)
+    late = data.with_columns(pl.when(pl.int_range(pl.len()) < 40).then(pl.col("test_time_s"))
+                             .otherwise(pl.col("test_time_s") + 28_800).alias("test_time_s"))
+    assert [s.mode for s in bfl.identify(data).segments] == ["dynamic"]
+    found = bfl.identify(late)
+    assert [(s.mode, s.first_row, s.last_row) for s in found.segments] == [("dynamic", 0, 39), ("dynamic", 40, 79)]
+    analysed, drafted = phases_of(late, found.rest_threshold_A)
+    assert analysed == drafted == [("dynamic", 0, 39), ("dynamic", 40, 79)]
+
+
+def test_one_noisy_row_does_not_end_a_rest():
+    data = steady((-5.0, 90), (0.0, 90), (0.1, 1), (0.0, 90), (-5.0, 90))
+    found = bfl.identify(data)
+    assert [s.mode for s in found.segments] == ["discharge", "rest", "discharge"]
+    analysed, drafted = phases_of(data, found.rest_threshold_A)
+    assert analysed == drafted
+    # a report can round the threshold: 0.375156 for 0.37515600585937503 (bdc_000078)
+    assert phases_of(data, found.rest_threshold_A * (1 - 1e-6))[0] == drafted
+
+
+def test_overshoot_without_step_numbers_is_no_step():
+    # 1 kHz records of a power supply: a ramp row, the pulse, and 20 ms of overshoot the other way
+    parts = [(0.0, 2.0), (-94.0, 0.001), (-187.5, 1.5), (-84.0, 0.001), (1.2, 0.02), (0.0, 2.0),
+             (0.5, 0.005), (0.0, 0.007), (-187.5, 1.5), (0.0, 2.0)]
+    steps = bfl.identify_steps([s.as_json() for s in bfl.identify(steady(*parts, dt=0.001)).segments])
+    assert [s.kind for s in steps] == ["rest", "cc_discharge", "transition", "rest", "transition", "transition",
+                                       "cc_discharge", "rest"]
+    assert steps[1].segment["current_A"] == -187.5
+    # between two rests the same current is a step of its own
+    alone = bfl.identify_steps([s.as_json() for s in bfl.identify(steady((0.0, 2.0), (1.2, 0.02), (0.0, 2.0), dt=0.001)).segments])
+    assert [s.kind for s in alone][1] != "transition"
+
+
+def test_a_numbered_step_reports_the_parts_its_current_falls_into():
+    # bdc_000398: a charge that stopped for a second and went on under the same step number
+    data = frame([0.0] * 3 + [50.0] * 6 + [0.0] * 3 + [50.0] * 8 + [0.0] * 4, step_index=[1] * 3 + [2] * 17 + [3] * 4)
+    found = bfl.identify(data)
+    assert [(s.step, s.mode) for s in found.segments] == [(1, "rest"), (2, "charge"), (3, "rest")]
+    assert [s.phases for s in found.segments[::2]] == [None, None]
+    parts = found.segments[1].as_json()["phases"]
+    assert [(p["mode"], p["rows"], p["step"]) for p in parts] == [
+        ("charge", [3, 8], 2), ("rest", [9, 11], 2), ("charge", [12, 19], 2)]
+    assert parts[0]["median_current_A"] == 50.0 and parts[0]["median_interval_s"] == 1.0
+    from battery_feature_lab.analysis.operation import _phase_segments
+
+    assert [(p["phase"], p["start"]) for p in _phase_segments(data.with_row_index("_source_row"), found.rest_threshold_A)] == [
+        ("rest", 0), ("charge", 3), ("rest", 9), ("charge", 12), ("rest", 20)]
+    # the last row of a file ends where it was recorded, as in an analysis (bdc_000083)
+    last = bfl.identify(frame([0.0] * 3 + [-7.2] * 6 + [0.0], step_index=[1] * 3 + [2] * 7)).segments[1].phases[-1]
+    assert (last.mode, last.first_row, last.duration_s) == ("rest", 9, 0.0)
+    # a drive cycle under one step number stays whole
+    assert bfl.identify(frame([-2.0, 2.0] * 12, step_index=[4] * 24)).segments[0].phases is None

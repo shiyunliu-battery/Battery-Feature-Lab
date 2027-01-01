@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.5 - 2027-01-01
+
+- A file without step numbers is cut the same way by `identify()` and by the analysis, so the phases of the evidence
+  are the steps `identify_steps()` names. They were cut by two rules: an 8 h square wave of ±3.75 A (bdc_000100) was
+  one dynamic block for the first and about 345,000 phases for the second.
+- Constant-current pulses with rests between them, as in an HPPC test, are no longer joined into one block
+  (bdc_000078: pulses and their rests had become one 160 s rest). Neither are two dynamic blocks with more than 120 s without
+  records between them (`dynamic_bridge_s`).
+- Without step numbers, one noisy row no longer ends a rest or a pulse, and the rows in which the current rises, falls
+  or overshoots for less than 1 s are a transition, not a step.
+- A numbered step whose current changes between rest, charge and discharge lists its parts (`phases` of a segment):
+  a charge that paused is a charge, a rest and a charge (bdc_000398, bdc_000080). The segment itself is unchanged.
+- New function `identification.current_phases()` returns these phases of a current and its times.
+
 ## 0.15.4 - 2026-12-31
 
 - The rate of a low-rate run (`operation.low_rate_run`) comes from the rated capacity when it is given. It came from the
