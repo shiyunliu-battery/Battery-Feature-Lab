@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- EIS: read tester exports whose column names only Battery Data Steward knows, such as Zahner Thales lists
+  (bdc_000361, bdc_000426) and Metrohm Autolab sweeps (bdc_000441). Intake takes the columns and the sign of the
+  imaginary part from BDS and records it (`columns_identified_by`). It asked for a manual mapping before. Columns
+  whose headers name no unit are still refused; the message now says which columns they are.
+- EIS: a table written by `bds.convert_eis` is no longer refused as ambiguous when the tester recorded its own phase
+  (`Zphz` of Gamry and Arbin exports; bdc_000015, bdc_000250).
+- EIS: a phase column named `-Phase` is negated before the magnitude and phase are converted, and `°` in its header
+  counts as degrees. The sign of the imaginary part was wrong for such a column.
+
 ## 0.15.5 - 2027-01-01
 
 - A file without step numbers is cut the same way by `identify()` and by the analysis, so the phases of the evidence
