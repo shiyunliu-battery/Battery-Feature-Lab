@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import math
 import re
+import tempfile
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
+import bds
 import numpy as np
 import polars as pl
 from battery_data_steward.eis import normalize_eis_frame, validate_eis
@@ -38,6 +41,13 @@ ALIASES = {
         "Phase",
         "Zphz",
     ),
+}
+# The columns BDS computes in every EIS table it writes, beside the tester's own.
+BDS_COLUMNS = {
+    "frequency": "Frequency_Hz",
+    "real": "Zre_exp_Ohm",
+    "imaginary": "Zim_exp_Ohm",
+    "phase": "Phase_exp_deg",
 }
 CONDITION_COLUMNS = {
     "cell_id": ("Cell_ID", "Cell ID"),
@@ -96,6 +106,62 @@ def pick_imaginary(raw: pl.DataFrame, aliases: tuple[str, ...]) -> str | None:
             "supply an explicit mapping"
         )
     return plain[0]
+
+
+def source_columns(raw: pl.DataFrame) -> dict[str, str | None]:
+    """The column of each quantity by its name. In a table BDS wrote, its own columns count and not the tester's
+    beside them (the phase ``Zphz`` of Gamry and Arbin exports next to ``Phase_exp_deg``)."""
+    written_by_bds = set(BDS_COLUMNS.values()) <= set(raw.columns)
+    return {
+        name: pick_imaginary(raw, aliases)
+        if name == "imaginary"
+        else BDS_COLUMNS[name]
+        if written_by_bds and name in BDS_COLUMNS
+        else pick(raw.columns, aliases)
+        for name, aliases in ALIASES.items()
+    }
+
+
+def _is_complete(columns: dict[str, str | None]) -> bool:
+    return bool(
+        columns["frequency"]
+        and ((columns["real"] and columns["imaginary"]) or (columns["magnitude"] and columns["phase"]))
+    )
+
+
+def vendor_columns(source: Any, sheet: str | int | None) -> tuple[dict[str, str | None], bool] | None:
+    """The columns BDS reads as the spectrum of a tester export, and whether the imaginary one holds -Im(Z).
+
+    Vendor column names belong to BDS, which reports its choice in the ``eis-source`` record. None when BDS does not
+    read the file as a spectrum. Refused when a unit is BDS's assumption and not in the header, or when one
+    column would serve as both parts of the impedance.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            report = bds.convert_eis(source, Path(folder) / "spectrum.csv", sheet=sheet)
+        except bds.BatteryDataStewardError:
+            return None
+    found = next((i.details for i in report.issues if i.code == "eis-source" and i.details), None)
+    if found is None:
+        return None
+    columns = found["columns"]
+    if columns.get("real") and columns.get("real") == columns.get("imaginary"):
+        # complex values in one column, or the modulus, which BDS up to 0.7.18 took for both parts of "Z'" and "Z''"
+        raise ValueError(
+            f"BDS {bds_distribution()[1]} reads the real and the imaginary part from one column, "
+            f"{columns['real']!r}. Declare the columns of the two parts, or write them to separate columns."
+        )
+    assumed = [
+        quantity
+        for quantity in ("frequency", "impedance")
+        if found.get(f"{quantity}_unit_source") != "header"
+    ]
+    if assumed:
+        raise ValueError(
+            f"BDS reads the spectrum from {columns}, but the headers name no unit for {' and '.join(assumed)}. "
+            "If they are in Hz and Ohm, declare these columns, or analyse the table bds.convert_eis writes."
+        )
+    return dict.fromkeys(ALIASES) | columns, found.get("imaginary_stored_as") == "-Im(Z)"
 
 
 def _number(value: Any) -> float:
@@ -217,13 +283,21 @@ def read_spectra(source, config: EISConfig):
     groups = raw.partition_by(group_columns, maintain_order=True) if group_columns else [raw]
     if config.single_spectrum and len(groups) != 1:
         raise ValueError("single_spectrum declaration conflicts with multiple source spectra")
-    column_map = {
-        name: config.columns.get(name)
-        or (pick_imaginary(raw, aliases) if name == "imaginary" else pick(raw.columns, aliases))
-        for name, aliases in ALIASES.items()
-    }
     if any(c not in raw.columns for c in config.columns.values()):
         raise ValueError("Explicit EIS column mapping names an absent column")
+    column_map = {
+        name: config.columns.get(name) or column for name, column in source_columns(raw).items()
+    }
+    column_source = "declared" if config.columns else "name"
+    negative_imaginary = (column_map["imaginary"] or "").strip().startswith("-")
+    if (
+        not config.columns
+        and not _is_complete(column_map)
+        and (vendor := vendor_columns(source, config.sheet))
+        and {c for c in vendor[0].values() if c} <= set(raw.columns)
+    ):
+        column_map, negative_imaginary = vendor
+        column_source = "bds"
     for name in ("frequency", "real", "imaginary", "magnitude"):
         header = _slug(column_map[name] or "")
         if any(token in header for token in ("khz", "mhz", "mohm", "kohm")):
@@ -234,11 +308,12 @@ def read_spectra(source, config: EISConfig):
         raise ValueError("Declare the frequency column in Hz")
     polar = column_map["real"] is None or column_map["imaginary"] is None
     phase_unit = config.phase_unit
+    negative_phase = polar and (column_map["phase"] or "").strip().startswith(("-", "−"))
     if polar:
         if not column_map["magnitude"] or not column_map["phase"]:
             raise ValueError("EIS needs real/imaginary columns or magnitude/phase columns")
         phase_name = column_map["phase"].lower()
-        header_unit = "deg" if "deg" in phase_name else "rad" if "rad" in phase_name else None
+        header_unit = "deg" if "deg" in phase_name or "°" in phase_name else "rad" if "rad" in phase_name else None
         if phase_unit and header_unit and phase_unit != header_unit:
             raise ValueError("Declared phase unit conflicts with the source header")
         phase_unit = phase_unit or header_unit
@@ -276,12 +351,14 @@ def read_spectra(source, config: EISConfig):
             magnitude = np.array([_number(x) for x in group[column_map["magnitude"]]])
             angle = np.array([_number(x) for x in group[column_map["phase"]]])
             angle = np.deg2rad(angle) if phase_unit == "deg" else angle
+            if negative_phase:
+                angle = -angle
             real, imag = magnitude * np.cos(angle), magnitude * np.sin(angle)
             bad_magnitude = magnitude < 0
         else:
             real = np.array([_number(x) for x in group[column_map["real"]]])
             imag = np.array([_number(x) for x in group[column_map["imaginary"]]])
-            if column_map["imaginary"].strip().startswith("-"):
+            if negative_imaginary:
                 imag = -imag
             bad_magnitude = np.zeros(len(f), dtype=bool)
         valid = np.isfinite(f) & (f > 0) & np.isfinite(real) & np.isfinite(imag) & ~bad_magnitude
@@ -357,9 +434,10 @@ def read_spectra(source, config: EISConfig):
         "group_columns": group_columns,
         "single_spectrum_declared": config.single_spectrum,
         "columns": column_map,
+        "columns_identified_by": column_source,
         "phase_unit": phase_unit,
         "polar_conversion": polar,
-        "imaginary_sign_flipped": not polar and column_map["imaginary"].strip().startswith("-"),
+        "imaginary_sign_flipped": not polar and negative_imaginary,
         "row_index_basis": "zero_based_BDS_parsed_table",
         "input_rows": raw.height,
         "retained_rows": table.height,

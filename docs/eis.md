@@ -99,14 +99,24 @@ refuse a spectrum.
 Column mappings declare frequency in Hz and impedance in Ohm. Known
 non-canonical unit headers are refused. Magnitude/phase data require a degree
 or radian declaration in the header or `phase_unit`; phase values are never
-used to guess the unit. Negative-imaginary headers are converted once and the
-sign operation is recorded. A table that holds an imaginary column beside its
+used to guess the unit. A phase stored as `-Phase` is negated. Negative-imaginary
+headers are converted once and the sign operation is recorded. A table that holds an imaginary column beside its
 negation (for example BDS's `Zim_exp_Ohm` and `-Zim_exp_Ohm`, or `Im(Z)/Ohm` and
 `-Im(Z)/Ohm`) uses the unsigned column when every row agrees after the sign
 change; a disagreeing pair, or any other multiple match, still requires an
 explicit column mapping. No interpolation, averaging or fabricated cycle
-identity is used during intake. Advanced source layouts should first be
-exported to a supported table with explicit quantities and units.
+identity is used during intake.
+
+Vendor column names belong to BDS. When the headers are not ones BFL knows, as
+in Zahner Thales lists and Metrohm Autolab exports, intake takes the columns
+and the sign of the imaginary part from BDS's `eis-source` record;
+`columns_identified_by` in `eis_conversion_report.json` is then `bds` (otherwise
+`name`, or `declared` for a mapping you gave). This needs headers that state Hz
+and Ohm. Where BDS has to assume the units, as for Gamry `.DTA` and Arbin ACIM
+files, the spectrum is refused and the message names the columns: declare them
+with `columns`, or analyse the table written by `bds.convert_eis`. It is also
+refused when BDS names one column for both parts of the impedance, as BDS up to
+0.7.18 does for the modulus beside `Z'` and `Z''` in Autolab text files.
 
 ## Declared conditions
 

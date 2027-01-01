@@ -8,6 +8,7 @@ from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 
+import bds
 import numpy as np
 import polars as pl
 import pytest
@@ -126,6 +127,35 @@ def test_phase_units_are_explicit_even_for_small_degree_values(tmp_path, unit, p
     assert normalized["Zim_exp_Ohm"][0] == pytest.approx(2 * np.sin(np.deg2rad(5)))
 
 
+@pytest.mark.parametrize(("header", "sign"), [("Phase (°)", 1), ("-Phase (°)", -1)])
+def test_phase_sign_and_degree_symbol_come_from_the_header(tmp_path, header, sign):
+    path = tmp_path / "polar.csv"
+    pl.DataFrame(
+        {"Frequency_Hz": [10.0, 5.0], "Zmod_Ohm": [5.0, 5.0], header: [30.0, 30.0]}
+    ).write_csv(path)
+
+    columns = {"frequency": "Frequency_Hz", "magnitude": "Zmod_Ohm", "phase": header}
+    result = observed(tmp_path, path, single_spectrum=True, columns=columns)
+
+    normalized = pl.read_parquet(result.normalized_data_path)
+    assert normalized["Zim_exp_Ohm"].to_list() == pytest.approx([sign * 2.5] * 2)
+
+
+def test_one_column_for_both_parts_is_refused(tmp_path, monkeypatch):  # bdc_000217 with BDS 0.7.18
+    path = tmp_path / "sweep.csv"
+    path.write_text("Frequency (Hz),Z' (Ω),-Z'' (Ω),Z (Ω)\n10,3,4,5\n5,3,4,5\n", encoding="utf-8")
+    source = {
+        "columns": {"frequency": "Frequency (Hz)", "real": "Z (Ω)", "imaginary": "Z (Ω)"},
+        "frequency_unit_source": "header",
+        "impedance_unit_source": "header",
+    }
+    issue = SimpleNamespace(code="eis-source", details=source)
+    monkeypatch.setattr(bds, "convert_eis", lambda *args, **kwargs: SimpleNamespace(issues=[issue]))
+
+    with pytest.raises(ValueError, match="from one column, 'Z"):
+        observed(tmp_path, path, single_spectrum=True)
+
+
 def test_ambiguous_phase_unit_is_refused(tmp_path):
     path = tmp_path / "polar.csv"
     pl.DataFrame(
@@ -183,6 +213,73 @@ def test_disagreeing_imaginary_column_pair_is_refused(tmp_path):
     ).write_csv(path)
     with pytest.raises(ValueError, match="disagree after the sign change"):
         observed(tmp_path, path, single_spectrum=True)
+
+
+def test_a_table_bds_wrote_keeps_the_phase_of_the_tester_beside_its_own(tmp_path):
+    # Gamry (bdc_000015) and Arbin (bdc_000250) exports record Zphz; bds.convert_eis keeps it beside Phase_exp_deg.
+    raw = tmp_path / "ACIM.csv"
+    raw.write_text("Frequency,Zmod,Zphz,Zreal,Zimg\n10,1.0198,-11.31,1.0,-0.2\n1,1.044,-16.7,1.0,-0.3\n")
+    path = tmp_path / "converted.csv"
+    bds.convert_eis(raw, path)
+    assert {"Zphz", "Phase_exp_deg"} <= set(pl.read_csv(path).columns)
+
+    result = observed(tmp_path, path, single_spectrum=True)
+
+    assert pl.read_parquet(result.normalized_data_path)["Zim_exp_Ohm"].to_list() == [-0.2, -0.3]
+    report = json.loads(Path(result.input_report_path).read_text())
+    assert report["columns"]["phase"] == "Phase_exp_deg"
+    assert report["columns_identified_by"] == "name"
+
+
+def test_vendor_columns_are_taken_from_bds(tmp_path):
+    # Zahner Thales list (layout shortened from bdc_000361): modulus and phase under names only BDS knows
+    path = tmp_path / "spectrum.txt"
+    path.write_text(
+        "File.......:  ST0_EIS_OCV - OCT,23.2024\n\nPotential..:  4.1545V\nCurrent....:  0A\nLines:   2\nColumns: 5\n\n"
+        "Number   Frequency/Hz    impedance/Ohm       Phase/deg    Significance       Time/s\n"
+        "   1      1.0000e+03      2.0000e-02            60.00        0.999               0.0\n"
+        "   2      1.0000e+00      3.0000e-02           -30.00        0.998               2.5\n"
+    )
+
+    result = observed(tmp_path, path, single_spectrum=True)
+
+    table = pl.read_parquet(result.normalized_data_path)
+    assert table["Zre_exp_Ohm"].to_list() == pytest.approx([0.01, 0.0259807621])
+    assert table["Zim_exp_Ohm"].to_list() == pytest.approx([0.0173205081, -0.015])
+    report = json.loads(Path(result.input_report_path).read_text())
+    assert report["columns_identified_by"] == "bds"
+    assert report["polar_conversion"] is True
+    assert report["columns"]["phase"] == "Phase/deg"
+
+
+def test_vendor_imaginary_column_is_negated_when_bds_says_it_holds_the_negative(tmp_path):
+    # Metrohm Autolab NOVA (bdc_000441): the minus sign stands inside the header
+    path = tmp_path / "nova.xlsx"
+    pl.DataFrame(
+        {
+            "Frequency (Hz)": [1000.0, 100.0, 1.0],
+            "WE.Z' (Ω)": [0.02, 0.03, 0.04],
+            'WE.-Z" (Ω)': [-0.01, 0.004, 0.02],
+        }
+    ).to_pandas().to_excel(path, index=False)
+
+    result = observed(tmp_path, path, single_spectrum=True)
+
+    assert pl.read_parquet(result.normalized_data_path)["Zim_exp_Ohm"].to_list() == [0.01, -0.004, -0.02]
+    report = json.loads(Path(result.input_report_path).read_text())
+    assert report["imaginary_sign_flipped"] is True
+
+
+def test_vendor_columns_without_a_unit_are_not_assumed_to_be_in_ohm(tmp_path):
+    path = tmp_path / "ACIM.csv"
+    path.write_text("Frequency,Zmod,Zphz,Zreal,Zimg\n10,1.0198,-11.31,1.0,-0.2\n1,1.044,-16.7,1.0,-0.3\n")
+
+    with pytest.raises(ValueError, match="headers name no unit for frequency and impedance"):
+        observed(tmp_path, path, single_spectrum=True)
+
+    columns = {"frequency": "Frequency", "real": "Zreal", "imaginary": "Zimg"}
+    result = observed(tmp_path, path, single_spectrum=True, columns=columns)
+    assert pl.read_parquet(result.normalized_data_path)["Zim_exp_Ohm"].to_list() == [-0.2, -0.3]
 
 
 def test_unrelated_imaginary_columns_remain_ambiguous(tmp_path):
